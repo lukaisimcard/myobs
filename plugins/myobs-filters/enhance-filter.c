@@ -107,8 +107,9 @@ static void *enhance_create(obs_data_t *settings, obs_source_t *context)
 		f->p_skin_only = gs_effect_get_param_by_name(e, "skin_only");
 		f->p_sharpen = gs_effect_get_param_by_name(e, "sharpen");
 	}
-	f->history[0] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	f->history[1] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	/* 16-bit float history so small differences do not get stuck on 8-bit rounding */
+	f->history[0] = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
+	f->history[1] = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
 	obs_leave_graphics();
 
 	if (!f->effect) {

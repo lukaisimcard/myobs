@@ -12,6 +12,9 @@ target_sources(
           looks-filter.c
           shape-filter.c
           keylight-filter.c
+          motionblur-filter.c
+          greenscreen-filter.c
+          particles-source.c
 )
 
 target_link_libraries(myobs-filters PRIVATE OBS::libobs $<$<PLATFORM_ID:Windows>:OBS::w32-pthreads>)

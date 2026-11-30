@@ -1,0 +1,69 @@
+/*
+ * myobs Motion blur: temporal accumulation
+ *
+ * Blend:  history = lerp(current, history, decay), a smooth motion blur.
+ * Trails: history = max(current, history * decay), bright light trails /
+ *         ghosting that fades out (good for game highlights, dance cams).
+ * Premultiplied alpha in and out.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d prev_image;
+
+uniform float decay;
+uniform float have_prev;
+uniform int mode;
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float4 PSAccumulate(VertData v_in) : TARGET
+{
+	float4 cur = image.Sample(def_sampler, v_in.uv);
+	if (have_prev < 0.5)
+		return cur;
+	float4 prev = prev_image.Sample(def_sampler, v_in.uv);
+	if (mode == 1)
+		return max(cur, prev * decay);
+	return lerp(cur, prev, decay);
+}
+
+float4 PSDraw(VertData v_in) : TARGET
+{
+	return image.Sample(def_sampler, v_in.uv);
+}
+
+technique Accumulate
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSAccumulate(v_in);
+	}
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSDraw(v_in);
+	}
+}

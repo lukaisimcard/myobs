@@ -13,6 +13,9 @@ extern struct obs_source_info myobs_enhance_filter;
 extern struct obs_source_info myobs_looks_filter;
 extern struct obs_source_info myobs_shape_filter;
 extern struct obs_source_info myobs_keylight_filter;
+extern struct obs_source_info myobs_motionblur_filter;
+extern struct obs_source_info myobs_greenscreen_filter;
+extern struct obs_source_info myobs_particles_source;
 
 bool obs_module_load(void)
 {
@@ -21,5 +24,8 @@ bool obs_module_load(void)
 	obs_register_source(&myobs_looks_filter);
 	obs_register_source(&myobs_shape_filter);
 	obs_register_source(&myobs_keylight_filter);
+	obs_register_source(&myobs_motionblur_filter);
+	obs_register_source(&myobs_greenscreen_filter);
+	obs_register_source(&myobs_particles_source);
 	return true;
 }
