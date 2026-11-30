@@ -1,0 +1,269 @@
+/*
+ * myobs-3d data model: scene graph, materials, environment, (de)serialization.
+ *
+ * Conventions (same as glTF):
+ *  - right-handed, +Y up, +X right, -Z forward. Units are meters.
+ *  - cameras and spot/directional lights look down their local -Z axis, +Y is up.
+ *  - matrices are libobs struct matrix4 with the row-vector convention used by libobs shaders:
+ *    p_world = p_local * M (rows x,y,z are the scaled axes, row t is the translation),
+ *    world = local * parent_world, view_proj = view * proj (D3D clip depth 0..1).
+ *  - rotation is stored as a unit quaternion. Euler helpers use degrees, order "YXZ":
+ *    roll (z) is applied first, then pitch (x), then yaw (y)  ->  q = qy * qx * qz.
+ *
+ * Threading: every scene access (read or write) goes inside m3d_scene_lock/unlock (recursive
+ * mutex). The renderer locks while it builds its draw list. After you change node fields
+ * directly, call m3d_scene_changed(); the "changed" signal fires on unlock (outside the mutex).
+ */
+#pragma once
+
+#include <obs.h>
+#include <util/darray.h>
+#include <util/threading.h>
+#include <graphics/vec3.h>
+#include <graphics/vec4.h>
+#include <graphics/quat.h>
+#include <graphics/matrix4.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef uint32_t m3d_id; /* 0 = none, ids are stable for the lifetime of the scene and saved */
+
+enum m3d_node_kind {
+	M3D_NODE_EMPTY = 0,
+	M3D_NODE_MESH = 1,   /* primitive or imported asset */
+	M3D_NODE_LAYER = 2,  /* OBS source shown on a plane */
+	M3D_NODE_LIGHT = 3,
+	M3D_NODE_CAMERA = 4,
+	M3D_NODE_KIND_COUNT
+};
+
+enum m3d_primitive {
+	M3D_PRIM_ASSET = 0, /* mesh.asset_path */
+	M3D_PRIM_CUBE,      /* 1 x 1 x 1 centered */
+	M3D_PRIM_SPHERE,    /* diameter 1 */
+	M3D_PRIM_PLANE,     /* 1 x 1 on XZ, normal +Y */
+	M3D_PRIM_CYLINDER,  /* diameter 1, height 1, axis Y */
+	M3D_PRIM_CONE,      /* base diameter 1, height 1, apex +Y */
+	M3D_PRIM_TORUS,     /* outer diameter 1, tube 0.25, axis Y */
+	M3D_PRIM_COUNT
+};
+
+enum m3d_alpha_mode { M3D_ALPHA_OPAQUE = 0, M3D_ALPHA_MASK = 1, M3D_ALPHA_BLEND = 2 };
+
+enum m3d_light_type { M3D_LIGHT_DIRECTIONAL = 0, M3D_LIGHT_POINT = 1, M3D_LIGHT_SPOT = 2 };
+
+enum m3d_projection { M3D_PROJ_PERSPECTIVE = 0, M3D_PROJ_ORTHO = 1 };
+
+enum m3d_bg_mode { M3D_BG_COLOR = 0, M3D_BG_GRADIENT = 1, M3D_BG_SOURCE = 2, M3D_BG_NONE = 3 /* transparent */ };
+
+enum m3d_fog_mode { M3D_FOG_OFF = 0, M3D_FOG_LINEAR = 1, M3D_FOG_EXP = 2, M3D_FOG_EXP2 = 3 };
+
+enum m3d_aa_mode { M3D_AA_NONE = 0, M3D_AA_FXAA = 1, M3D_AA_SSAA2 = 2 /* 2x2 supersampling */ };
+
+/* colors are linear-ish 0..1 floats (rgb or rgba), as edited (no sRGB conversion is done) */
+struct m3d_material {
+	struct vec4 base_color;  /* rgba, default 0.8 0.8 0.8 1 */
+	char *base_tex;          /* image file path or NULL */
+	char *normal_tex;        /* tangent-space normal map path or NULL */
+	float normal_scale;      /* 1 */
+	float metallic;          /* 0 */
+	float roughness;         /* 0.5 */
+	struct vec3 emissive;    /* rgb, 0 */
+	float emissive_strength; /* 1 */
+	int alpha_mode;          /* enum m3d_alpha_mode */
+	float alpha_cutoff;      /* 0.5 */
+	bool double_sided;
+	bool unlit; /* no lighting, base color * texture only */
+};
+
+struct m3d_transform {
+	struct vec3 pos;
+	struct quat rot;
+	struct vec3 scale;
+};
+
+struct m3d_mesh_data {
+	int primitive;          /* enum m3d_primitive */
+	char *asset_path;       /* when primitive == M3D_PRIM_ASSET (absolute or relative to the config dir) */
+	int segments;           /* tessellation for sphere/cylinder/cone/torus, default 32 */
+	bool material_override; /* assets: replace all asset materials with .material */
+	struct m3d_material material; /* primitives always use it */
+	bool cast_shadows;      /* true */
+	bool receive_shadows;   /* true */
+};
+
+struct m3d_layer_data {
+	char *source;    /* OBS source name */
+	float width;     /* meters, height = width / source aspect (16:9 if unknown) */
+	bool alpha;      /* blend with the source alpha (else opaque) */
+	bool two_sided;  /* visible from the back (mirrored), default true */
+	bool billboard;  /* always faces the camera (yaw + pitch) */
+	float curve;     /* bend around a vertical cylinder, degrees of arc 0..360 (0 = flat) */
+	bool lit;        /* false = shows the source as is (default), true = shaded by the lights */
+	float opacity;   /* 0..1 */
+	bool cast_shadows;
+};
+
+struct m3d_light_data {
+	int type;          /* enum m3d_light_type */
+	struct vec3 color; /* rgb 0..1 */
+	float intensity;   /* multiplier, default 1 (directional) / 10 (point, spot) */
+	float range;       /* point/spot: distance where it fades to zero, default 10 */
+	float inner_cone;  /* spot: degrees (half angle) of full intensity, default 25 */
+	float outer_cone;  /* spot: degrees (half angle) where it reaches zero, default 35 */
+	bool cast_shadows; /* directional and spot only (point lights have no shadows) */
+};
+
+struct m3d_camera_data {
+	int projection;   /* enum m3d_projection */
+	float fov;        /* vertical field of view, degrees, default 50 */
+	float ortho_size; /* half height of the ortho view, meters, default 5 */
+	float znear;      /* 0.05 */
+	float zfar;       /* 500 */
+};
+
+struct m3d_environment {
+	int bg_mode;            /* enum m3d_bg_mode */
+	struct vec4 bg_color;   /* solid color / gradient top */
+	struct vec4 bg_color2;  /* gradient bottom */
+	char *bg_source;        /* OBS source name for M3D_BG_SOURCE (stretched to the output) */
+	struct vec3 ambient;    /* rgb */
+	float ambient_intensity;
+	int fog_mode;           /* enum m3d_fog_mode */
+	struct vec3 fog_color;
+	float fog_start, fog_end; /* linear, meters from the camera */
+	float fog_density;      /* exp / exp2 */
+	bool shadows;           /* master switch */
+	int shadow_size;        /* shadow map resolution, 512..4096, default 2048 */
+	float shadow_bias;      /* depth bias in shadow map texels, default 1.5 */
+	int shadow_pcf;         /* 0 = hard, 1 = 3x3, 2 = 5x5 soft */
+	float shadow_distance;  /* directional light: shadow covers this radius around the camera, default 20 */
+};
+
+struct m3d_quality {
+	int aa;             /* enum m3d_aa_mode, default FXAA */
+	bool normal_maps;   /* default true */
+	int max_lights;     /* 1..8, default 8 */
+};
+
+struct m3d_node {
+	m3d_id id;
+	char *name;
+	m3d_id parent;            /* 0 = root */
+	DARRAY(m3d_id) children;  /* draw/outliner order */
+	struct m3d_transform local;
+	bool visible;
+	bool locked;              /* editor: not selectable/movable in the viewport */
+	int kind;                 /* enum m3d_node_kind */
+	union {
+		struct m3d_mesh_data mesh;
+		struct m3d_layer_data layer;
+		struct m3d_light_data light;
+		struct m3d_camera_data camera;
+	};
+
+	/* ---- runtime, not saved (owned by the engine, do not touch) ---- */
+	struct matrix4 world;     /* updated by m3d_scene_update_world */
+	void *rt;                 /* renderer data (layer texrender, asset ref) */
+	uint64_t rt_rev;
+};
+
+enum m3d_change {
+	M3D_CHANGE_NODE = 1 << 0,      /* properties / transform of one node (id given) */
+	M3D_CHANGE_STRUCTURE = 1 << 1, /* add / remove / reparent / reorder */
+	M3D_CHANGE_ENV = 1 << 2,       /* environment / quality / active camera */
+	M3D_CHANGE_ALL = 0xff,
+};
+
+typedef struct m3d_scene m3d_scene;
+
+struct m3d_scene {
+	volatile long refs;
+	pthread_mutex_t mutex; /* recursive */
+	DARRAY(struct m3d_node *) nodes; /* all nodes, any order */
+	DARRAY(m3d_id) roots;            /* top level order */
+	m3d_id next_id;
+	m3d_id active_camera;            /* 0 = default view */
+	struct m3d_environment env;
+	struct m3d_quality quality;
+	signal_handler_t *signals;       /* "changed" (ptr scene, int flags, int id) */
+	uint64_t revision;               /* +1 on every change, poll it to refresh UIs */
+	uint64_t world_rev;              /* revision the world matrices were computed for */
+	int lock_depth;
+	uint32_t pending_flags;
+	m3d_id pending_id;
+	obs_source_t *owner;             /* weak, the 3D Scene source (may be NULL) */
+};
+
+/* ---- lifetime / locking ---- */
+m3d_scene *m3d_scene_create(void);
+void m3d_scene_addref(m3d_scene *s);
+void m3d_scene_release(m3d_scene *s);
+void m3d_scene_lock(m3d_scene *s);
+void m3d_scene_unlock(m3d_scene *s); /* emits "changed" when the outermost lock is released */
+/* Mark a change (call inside the lock after editing node/env fields directly). */
+void m3d_scene_changed(m3d_scene *s, uint32_t flags, m3d_id id);
+void m3d_scene_clear(m3d_scene *s);
+
+/* ---- nodes (inside the lock) ---- */
+struct m3d_node *m3d_scene_get_node(m3d_scene *s, m3d_id id);
+size_t m3d_scene_node_count(m3d_scene *s);
+struct m3d_node *m3d_scene_node_at(m3d_scene *s, size_t i); /* unordered */
+/* Adds a node with defaults for its kind. parent 0 = root. Returns the new id. */
+m3d_id m3d_scene_add_node(m3d_scene *s, enum m3d_node_kind kind, const char *name, m3d_id parent);
+m3d_id m3d_scene_add_primitive(m3d_scene *s, enum m3d_primitive prim, const char *name, m3d_id parent);
+m3d_id m3d_scene_add_model(m3d_scene *s, const char *path, const char *name, m3d_id parent);
+m3d_id m3d_scene_add_layer(m3d_scene *s, const char *source_name, const char *name, m3d_id parent);
+m3d_id m3d_scene_add_light(m3d_scene *s, enum m3d_light_type type, const char *name, m3d_id parent);
+m3d_id m3d_scene_add_camera(m3d_scene *s, const char *name, m3d_id parent);
+/* Removes the node and its whole subtree. */
+bool m3d_scene_remove_node(m3d_scene *s, m3d_id id);
+/* Deep copy (with children) next to the original. Returns the new root id. */
+m3d_id m3d_scene_duplicate(m3d_scene *s, m3d_id id);
+/* Moves id under new_parent (0 = root) at index (-1 = end). keep_world keeps the world transform.
+ * Fails if new_parent is id or one of its descendants. */
+bool m3d_scene_reparent(m3d_scene *s, m3d_id id, m3d_id new_parent, int index, bool keep_world);
+/* children of parent (0 = roots), returns the array and count */
+const m3d_id *m3d_scene_children(m3d_scene *s, m3d_id parent, size_t *count);
+void m3d_node_set_name(struct m3d_node *n, const char *name);
+/* replaces a char* field (bfree old, bstrdup new) */
+void m3d_set_str(char **field, const char *val);
+
+/* ---- transforms ---- */
+void m3d_transform_identity(struct m3d_transform *t);
+void m3d_transform_to_matrix(struct matrix4 *dst, const struct m3d_transform *t);
+/* decomposes an affine matrix (no shear) */
+void m3d_transform_from_matrix(struct m3d_transform *t, const struct matrix4 *m);
+void m3d_quat_from_euler(struct quat *q, const struct vec3 *euler_deg);
+void m3d_quat_to_euler(struct vec3 *euler_deg, const struct quat *q);
+/* recomputes node->world for all nodes if anything changed since the last call */
+void m3d_scene_update_world(m3d_scene *s);
+/* world matrix of one node (computes it from the parent chain, always fresh) */
+void m3d_scene_world_matrix(m3d_scene *s, m3d_id id, struct matrix4 *out);
+
+/* ---- per node / environment settings as obs_data (keys documented in scene-io.c) ---- */
+obs_data_t *m3d_node_get_settings(m3d_scene *s, m3d_id id); /* caller releases */
+void m3d_node_update(m3d_scene *s, m3d_id id, obs_data_t *settings); /* only keys present are applied */
+obs_data_t *m3d_env_get_settings(m3d_scene *s);
+void m3d_env_update(m3d_scene *s, obs_data_t *settings);
+
+/* ---- whole scene ---- */
+obs_data_t *m3d_scene_save(m3d_scene *s);               /* caller releases */
+void m3d_scene_load(m3d_scene *s, obs_data_t *data);     /* replaces everything */
+char *m3d_scene_to_json(m3d_scene *s);                   /* bfree */
+bool m3d_scene_from_json(m3d_scene *s, const char *json);
+
+/* defaults */
+void m3d_material_default(struct m3d_material *m);
+void m3d_material_copy(struct m3d_material *dst, const struct m3d_material *src);
+void m3d_material_free(struct m3d_material *m);
+void m3d_environment_default(struct m3d_environment *e);
+
+const char *m3d_node_kind_name(int kind); /* "empty", "mesh", "layer", "light", "camera" */
+const char *m3d_primitive_name(int prim); /* "asset", "cube", ... */
+
+#ifdef __cplusplus
+}
+#endif
