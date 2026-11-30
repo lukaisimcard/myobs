@@ -217,6 +217,7 @@ class OBSBasic : public OBSMainWindow {
 	friend class OBSYoutubeActions;
 	friend struct BasicOutputHandler;
 	friend struct OBSStudioAPI;
+	friend class MyobsBridge;
 
 	enum class MoveDir { Up, Down, Left, Right };
 

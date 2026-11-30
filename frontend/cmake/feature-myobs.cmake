@@ -1,0 +1,13 @@
+target_sources(
+  obs-studio
+  PRIVATE
+    myobs/Myobs.cpp
+    myobs/Myobs.hpp
+    myobs/MyobsAudioReconnect.cpp
+    myobs/MyobsBackup.cpp
+    myobs/MyobsCommandPalette.cpp
+    myobs/MyobsEncoders.cpp
+    myobs/MyobsHealthDock.cpp
+    myobs/MyobsLayouts.cpp
+    myobs/MyobsQuickStart.cpp
+)

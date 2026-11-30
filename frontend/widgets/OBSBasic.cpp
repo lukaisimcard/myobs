@@ -111,6 +111,8 @@ std::once_flag saveOnceFlag;
 }
 
 extern void setupDockAction(QDockWidget *dock);
+extern void MyobsInit(OBSBasic *main);
+extern void MyobsFirstRun(OBSBasic *main);
 
 OBSBasic::OBSBasic(QWidget *parent) : OBSMainWindow(parent), undo_s(ui), ui(new Ui::OBSBasic)
 {
@@ -1115,6 +1117,8 @@ void OBSBasic::OBSInit()
 	}
 #endif
 
+	MyobsInit(this); /* myobs: features in frontend/myobs, before dock state restore */
+
 	const char *dockStateStr = config_get_string(App()->GetUserConfig(), "BasicWindow", "DockState");
 
 	if (!dockStateStr) {
@@ -1163,7 +1167,7 @@ void OBSBasic::OBSInit()
 	}
 
 	if (!first_run && !has_last_version && !Active()) {
-		QMetaObject::invokeMethod(this, &OBSBasic::on_autoConfigure_triggered, Qt::QueuedConnection);
+		QMetaObject::invokeMethod(this, [this]() { MyobsFirstRun(this); }, Qt::QueuedConnection);
 	}
 
 #if (defined(_WIN32) || defined(__APPLE__)) && (OBS_RELEASE_CANDIDATE > 0 || OBS_BETA > 0)

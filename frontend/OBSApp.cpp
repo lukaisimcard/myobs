@@ -314,6 +314,8 @@ string CurrentDateTimeString()
 
 #define DEFAULT_LANG "en-US"
 
+extern void MyobsLoadLocale(lookup_t *lookup, const std::string &locale);
+
 #ifndef _WIN32
 std::array<int, 2> OBSApp::sigIntFileDescriptor{0, 0};
 std::array<int, 2> OBSApp::sigTermFileDescriptor{0, 0};
@@ -1138,6 +1140,7 @@ void OBSApp::AppInit()
 	if (!InitLocale()) {
 		throw "Failed to load locale";
 	}
+	MyobsLoadLocale(textLookup, locale); /* myobs: own strings and rebrand */
 	if (!InitTheme()) {
 		throw "Failed to load theme";
 	}
