@@ -1,0 +1,20 @@
+# Generated from plugins/myobs-ntsc/cmake/cargo-build.cmake.in. Builds the ntsc-rs FFI static library.
+set(_dirs "@NTSC_LIB_DIRS_PIPE@")
+string(REPLACE "|" ";" _dirs "${_dirs}")
+set(_lib "")
+foreach(_d IN LISTS _dirs)
+  file(TO_NATIVE_PATH "${_d}" _n)
+  string(APPEND _lib "${_n};")
+endforeach()
+set(ENV{LIB} "${_lib}$ENV{LIB}")
+file(TO_NATIVE_PATH "@CMAKE_LINKER@" _linker)
+set(ENV{CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER} "${_linker}")
+set(ENV{CARGO_TERM_COLOR} "never")
+
+execute_process(
+  COMMAND "@MYOBS_CARGO@" build --release --locked --manifest-path "@NTSC_FFI_DIR@/Cargo.toml" --target-dir "@NTSC_CARGO_TARGET_DIR@"
+  RESULT_VARIABLE _r
+)
+if(NOT _r EQUAL 0)
+  message(FATAL_ERROR "cargo build of ntsc-ffi failed (${_r})")
+endif()

@@ -1,0 +1,26 @@
+[package]
+name = "myobs-ntsc-ffi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR ISC OR Apache-2.0"
+publish = false
+description = "Tiny C ABI over the ntsc-rs effect core, used by the myobs-ntsc OBS plugin"
+
+[lib]
+name = "myobs_ntsc_ffi"
+crate-type = ["staticlib"]
+path = "src/lib.rs"
+
+[dependencies]
+# ntsc-rs core (crates/ntscrs), pinned to v0.9.7.
+ntsc-rs = { git = "https://github.com/ntsc-rs/ntsc-rs", rev = "8cfc51014092a6dc1da5eb0217bb9ae6516b124e", default-features = false, features = ["std", "rayon"] }
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "fat"
+debug = false
+panic = "unwind"
+
+# Keep this crate out of any parent workspace.
+[workspace]

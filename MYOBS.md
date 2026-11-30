@@ -109,6 +109,23 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
   detection) or follow the volume. Shake can shake and/or zoom punch on every beat, wobble and pulse;
   3D pops toward the camera, tilts and spins; Glitch/VHS burst; Pixelate jumps; Bloom flashes.
   Test: `python myobs/scripts/audio_react_test.py` (runs a private copy, never touches a running myobs).
+- **myobs-sources** (improves on Exeldro's Source Clone and friends):
+  - **Source Clone**: clone any source, a scene, the Program output or the Preview, with its own filters,
+    audio on/off, crop, recursion guard (mirror tunnel instead of a crash), follow the original's
+    shown/live state, freeze + hotkey, 0-10 s GPU delay.
+  - **Freeze** filter: hotkeys, fade, auto-unfreeze, freeze on enable.
+  - **Instant Replay**: last 1-120 s of any source or the Program, 0.1-2x slow motion with frame blending,
+    loop, play on show, VRAM estimate.
+  - **Gradient**: linear/radial/conic/diamond, 2-4 colors mixed in Oklab, rotate and scroll.
+  - **Timer / Clock**: countdown, countdown to a time, stopwatch, clock, end text, switch scene at the end.
+  - Test: `python plugins/myobs-sources/test/make_test_collection.py` then
+    `python myobs/scripts/private_run.py --name sources --collection sources-test --env MYOBS_SOURCES_TEST=1`.
+- **Move Source / Move Value** (myobs-vfx, improves on Exeldro's Move): animate a scene item's position,
+  scale, rotation, crop, or any number/color setting of any source or filter. Hotkey, button, on load,
+  scene live, source shown, chaining; once/toggle/there-and-back/loop, easing, delay.
+- **Scale to Sound** and **Mouse Zoom** (Zoominator-style: follow the cursor, zoom on hotkey or click).
+- **Shake handheld sway**: style (smooth, handheld, nervous, walking), side/up-down/roll, speed, tremor,
+  breathing zoom, step bob, camera weight.
 
 ## History
 

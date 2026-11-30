@@ -52,7 +52,7 @@ OBS merges stay easy.
 - **Animated move transitions** built in (sources glide between scenes, like the Move plugin). **done**
 - **Depth of field**: blur background sources based on a chosen layer order.
 - **Parallax backgrounds** that move slightly with the webcam head position.
-- **Replay with slow-motion** and instant replay scene.
+- **Replay with slow-motion** and instant replay scene. **done** (Instant Replay source)
 
 ## 5. VFX
 
@@ -73,3 +73,25 @@ OBS merges stay easy.
 - Built-in chat dock (Twitch / YouTube / Kick in one view).
 - Auto chapter markers in recordings when the scene changes. **done**
 - Background auto-update from myobs GitHub releases.
+
+## 6. Best of the OBS plugin forum, built in and improved
+
+| Forum plugin | myobs version | Status |
+|---|---|---|
+| Source Clone (Exeldro) | Source Clone: also Program/Preview, crop, freeze, delay, recursion guard | **done** |
+| Freeze filter | Freeze with fade, auto-unfreeze | **done** |
+| Replay source | Instant Replay with slow motion + frame blending | **done** |
+| Gradient source | Gradient: 4 shapes, Oklab, animated | **done** |
+| Countdown/Clock scripts | Timer / Clock source, scene switch at end | **done** |
+| Move (Exeldro) | Move Source + Move Value, chaining, loops | **done** |
+| Scale to Sound | Scale to Sound (beat or level) | **done** |
+| Zoominator | Mouse Zoom | **done** |
+| Stroke Glow Shadow | Stroke, Glow, Shadow (audio react) | in progress |
+| Scene as Transition | Scene Transition | in progress |
+| Time Warp Scan | Time Warp Scan filter | in progress |
+| Downstream Keyer | Downstream Keyer dock | in progress |
+| Scene Notes Dock | Scene Notes dock | in progress |
+| Advanced Scene Switcher | Auto Scene Switcher dock | in progress |
+| Source Record | Source Record filter | in progress |
+| ntsc-rs (not a forum plugin) | NTSC / VHS live filter on the real ntsc-rs engine | in progress |
+| Aitum Vertical | Vertical canvas | planned |
