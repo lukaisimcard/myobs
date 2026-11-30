@@ -56,7 +56,8 @@ struct m3d_texture {
 	uint32_t width, height;
 	bool srgb;           /* color texture (base color / emissive) */
 
-	/* GPU */
+	/* engine: decoded pixels (format of rgba when not RGBA8, 0 = GS_RGBA) and GPU texture */
+	int gs_format;
 	gs_texture_t *tex;
 	bool failed;
 };
@@ -141,8 +142,12 @@ void m3d_asset_free(m3d_asset *a);    /* direct free, refcount ignored (loaders 
 /* Shared cache keyed by absolute path (all scenes). Loads synchronously on first use.
  * Returns a new reference or NULL (placeholder is returned instead of NULL on failure). */
 m3d_asset *m3d_asset_cache_get(const char *path);
+/* Non-blocking variant for the render thread: returns NULL while a background thread loads it. */
+m3d_asset *m3d_asset_cache_get_async(const char *path);
 /* Primitive from the cache ("prim:<name>:<segments>") */
 m3d_asset *m3d_asset_cache_primitive(int prim, int segments);
+/* Image file -> texture (graphics thread, cached by path, mipmapped). NULL if it fails. Not a new ref. */
+gs_texture_t *m3d_texture_cache_get(const char *path);
 /* Drops a path from the cache so the next get reloads it (file changed). */
 void m3d_asset_cache_invalidate(const char *path);
 void m3d_asset_cache_free(void); /* module unload */

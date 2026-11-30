@@ -188,7 +188,7 @@ struct m3d_scene {
 	m3d_id active_camera;            /* 0 = default view */
 	struct m3d_environment env;
 	struct m3d_quality quality;
-	signal_handler_t *signals;       /* "changed" (ptr scene, int flags, int id) */
+	signal_handler_t *sig;           /* "changed" (ptr scene, int flags, int id) */
 	uint64_t revision;               /* +1 on every change, poll it to refresh UIs */
 	uint64_t world_rev;              /* revision the world matrices were computed for */
 	int lock_depth;

@@ -1,0 +1,544 @@
+// myobs-3d renderer effect (D3D11 / HLSL-like OBS effect)
+// Row-vector matrices: mul(float4(p, 1), M).
+
+uniform float4x4 ViewProj;
+uniform float4x4 m3d_world;
+uniform float4x4 m3d_nrm;      // inverse transpose of world (rotation part used)
+uniform float4x4 m3d_vp;       // view * proj of the camera (or of the light in the shadow pass)
+uniform float3 cam_pos;
+
+// material
+uniform float4 base_color;
+uniform texture2d base_tex;
+uniform texture2d nrm_tex;
+uniform float4 mat_par;  // x metallic, y roughness, z alpha cutoff (0 = none), w unlit
+uniform float4 mat_par2; // x has base tex, y has normal map, z normal scale, w opacity
+uniform float4 emissive; // rgb * strength
+uniform float4 uv_par;   // x flip u (layer back side), y receive shadows, z source layer (straight rgb), w -
+
+// lights: pos.xyz type(w: 0 dir, 1 point, 2 spot), dir.xyz (pointing from light), color.rgb*intensity range(w),
+// par: x cos inner, y cos outer, z shadow index (-1 none), w -
+uniform float4 l_pos[8];
+uniform float4 l_dir[8];
+uniform float4 l_col[8];
+uniform float4 l_par[8];
+uniform float light_count;
+uniform float4 ambient;  // rgb (linear)
+uniform float4 fog_col;  // rgb
+uniform float4 fog_par;  // x mode (0 off, 1 linear, 2 exp, 3 exp2), y start, z end, w density
+
+// shadows
+uniform texture2d sh_tex0;
+uniform texture2d sh_tex1;
+uniform float4x4 sh_vp0;
+uniform float4x4 sh_vp1;
+uniform float4 sh_par; // x bias (depth units), y texel size, z pcf radius (0,1,2), w normal offset (world)
+
+// background / post
+uniform texture2d image;
+uniform float4 bg_top;
+uniform float4 bg_bottom;
+uniform float2 texel;
+uniform float4 line_color;
+
+sampler_state lin_wrap {
+	Filter = Anisotropy;
+	MaxAnisotropy = 8;
+	AddressU = Wrap;
+	AddressV = Wrap;
+};
+
+sampler_state lin_clamp {
+	Filter = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+sampler_state pt_clamp {
+	Filter = Point;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertIn {
+	float4 pos : POSITION;
+	float4 norm : NORMAL;
+	float2 uv : TEXCOORD0;
+	float4 tan : TEXCOORD1;
+};
+
+struct VertOut {
+	float4 pos : POSITION;
+	float2 uv : TEXCOORD0;
+	float3 wpos : TEXCOORD1;
+	float3 wnrm : TEXCOORD2;
+	float4 wtan : TEXCOORD3;
+};
+
+VertOut VSMesh(VertIn v)
+{
+	VertOut o;
+	float4 wp = mul(float4(v.pos.xyz, 1.0), m3d_world);
+	o.pos = mul(wp, m3d_vp);
+	o.wpos = wp.xyz;
+	o.wnrm = mul(float4(v.norm.xyz, 0.0), m3d_nrm).xyz;
+	o.wtan = float4(mul(float4(v.tan.xyz, 0.0), m3d_world).xyz, v.tan.w);
+	o.uv = v.uv;
+	return o;
+}
+
+float3 to_linear(float3 c)
+{
+	return pow(max(c, 0.0), 2.2);
+}
+
+float3 to_srgb(float3 c)
+{
+	return pow(max(c, 0.0), 1.0 / 2.2);
+}
+
+float shadow_lookup(float idx, float3 wpos, float3 n)
+{
+	float3 p = wpos + n * sh_par.w;
+	float4 c = (idx < 0.5) ? mul(float4(p, 1.0), sh_vp0) : mul(float4(p, 1.0), sh_vp1);
+	float3 ndc = c.xyz / c.w;
+	float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+	if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || ndc.z >= 1.0)
+		return 1.0;
+	float z = ndc.z - sh_par.x;
+	float lit = 0.0;
+	float cnt = 0.0;
+	int r = (int)sh_par.z;
+	for (int y = -2; y <= 2; y++) {
+		for (int x = -2; x <= 2; x++) {
+			if (abs(x) <= r && abs(y) <= r) {
+				float2 o = uv + float2(x, y) * sh_par.y;
+				float d = (idx < 0.5) ? sh_tex0.Sample(pt_clamp, o).r : sh_tex1.Sample(pt_clamp, o).r;
+				lit += (z <= d) ? 1.0 : 0.0;
+				cnt += 1.0;
+			}
+		}
+	}
+	return lit / max(cnt, 1.0);
+}
+
+float3 apply_fog(float3 c, float3 wpos)
+{
+	if (fog_par.x < 0.5)
+		return c;
+	float d = distance(wpos, cam_pos);
+	float f;
+	if (fog_par.x < 1.5)
+		f = saturate((d - fog_par.y) / max(fog_par.z - fog_par.y, 0.001));
+	else if (fog_par.x < 2.5)
+		f = 1.0 - exp(-fog_par.w * d);
+	else
+		f = 1.0 - exp(-(fog_par.w * d) * (fog_par.w * d));
+	return lerp(c, fog_col.rgb, f);
+}
+
+float4 get_albedo(float2 uv)
+{
+	float4 c = base_color;
+	if (mat_par2.x > 0.5) {
+		float4 t = base_tex.Sample(lin_wrap, uv);
+		if (uv_par.z > 0.5) // premultiplied source texture
+			t.rgb /= max(t.a, 0.0001);
+		if (uv_par.w > 0.5)
+			t.a = 1.0;
+		c *= t;
+	}
+	return c;
+}
+
+float3 shade(float3 albedo, float3 N, float3 V, float3 wpos, float metallic, float rough)
+{
+	float a = max(rough * rough, 0.002);
+	float a2 = a * a;
+	float3 F0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
+	float NdotV = max(dot(N, V), 0.001);
+	float k = (rough + 1.0) * (rough + 1.0) / 8.0;
+	float Gv = NdotV / (NdotV * (1.0 - k) + k);
+	float3 Lo = float3(0.0, 0.0, 0.0);
+	for (int i = 0; i < 8; i++) {
+		if ((float)i >= light_count)
+			break;
+		float4 lp = l_pos[i];
+		float4 ld = l_dir[i];
+		float4 lc = l_col[i];
+		float4 lpar = l_par[i];
+		float3 L;
+		float att = 1.0;
+		if (lp.w < 0.5) {
+			L = -ld.xyz;
+		} else {
+			float3 dl = lp.xyz - wpos;
+			float dist = length(dl);
+			L = dl / max(dist, 0.0001);
+			float range = max(lc.w, 0.001);
+			float q = dist / range;
+			float w = saturate(1.0 - q * q * q * q);
+			att = w * w / (dist * dist + 1.0);
+			if (lp.w > 1.5) {
+				float cd = dot(-L, ld.xyz);
+				att *= smoothstep(lpar.y, lpar.x, cd);
+			}
+		}
+		float NdotL = dot(N, L);
+		if (NdotL <= 0.0 || att <= 0.0)
+			continue;
+		if (lpar.z > -0.5 && uv_par.y > 0.5)
+			att *= shadow_lookup(lpar.z, wpos, N);
+		float3 H = normalize(L + V);
+		float NdotH = max(dot(N, H), 0.0);
+		float VdotH = max(dot(V, H), 0.0);
+		float dd = NdotH * NdotH * (a2 - 1.0) + 1.0;
+		float D = a2 / (3.14159265 * dd * dd);
+		float Gl = NdotL / (NdotL * (1.0 - k) + k);
+		float3 F = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
+		float3 spec = D * Gv * Gl * F / max(4.0 * NdotV * NdotL, 0.0001);
+		float3 kd = (1.0 - F) * (1.0 - metallic);
+		Lo += (kd * albedo + spec * 3.14159265) * lc.rgb * (NdotL * att);
+	}
+	float3 amb = ambient.rgb * albedo * (1.0 - metallic * 0.6) + ambient.rgb * F0 * metallic * 0.6;
+	return Lo + amb;
+}
+
+float4 PSLit(VertOut i) : TARGET
+{
+	float2 uv = i.uv;
+	if (uv_par.x > 0.5)
+		uv.x = 1.0 - uv.x;
+	float4 c = get_albedo(uv);
+	float alpha = c.a * mat_par2.w;
+	if (mat_par.z > 0.0 && alpha < mat_par.z)
+		discard;
+	float3 albedo = to_linear(c.rgb);
+	float3 col;
+	if (mat_par.w > 0.5) {
+		col = albedo;
+	} else {
+		float3 N = normalize(i.wnrm);
+		float3 V = normalize(cam_pos - i.wpos);
+		if (dot(N, V) < 0.0)
+			N = -N; // back face of a double-sided surface
+		if (mat_par2.y > 0.5 && dot(i.wtan.xyz, i.wtan.xyz) > 1e-8) {
+			float3 T = normalize(i.wtan.xyz - N * dot(N, i.wtan.xyz));
+			float3 B = cross(N, T) * (i.wtan.w < 0.0 ? -1.0 : 1.0);
+			float3 tn = nrm_tex.Sample(lin_wrap, uv).xyz * 2.0 - 1.0;
+			tn.xy *= mat_par2.z;
+			N = normalize(T * tn.x + B * tn.y + N * max(tn.z, 0.001));
+		}
+		col = shade(albedo, N, V, i.wpos, mat_par.x, mat_par.y);
+	}
+	col += emissive.rgb;
+	col = apply_fog(to_srgb(col), i.wpos);
+	// premultiplied output
+	return float4(col * alpha, alpha);
+}
+
+// source layer, unlit: the source pixels as they are (premultiplied texture from the texrender)
+float4 PSLayer(VertOut i) : TARGET
+{
+	float2 uv = i.uv;
+	if (uv_par.x > 0.5)
+		uv.x = 1.0 - uv.x;
+	float4 c = base_tex.Sample(lin_clamp, uv);
+	if (uv_par.w > 0.5) {
+		c.rgb /= max(c.a, 0.0001);
+		c.a = 1.0;
+	}
+	if (mat_par.z > 0.0 && c.a < mat_par.z)
+		discard;
+	float a = c.a * mat_par2.w;
+	float3 col = c.rgb / max(c.a, 0.0001);
+	col = apply_fog(col, i.wpos);
+	return float4(col * a, a);
+}
+
+// shadow depth: NDC z into an R32F target (alpha tested surfaces discard)
+struct ShOut {
+	float4 pos : POSITION;
+	float2 uv : TEXCOORD0;
+	float4 cpos : TEXCOORD1;
+};
+
+ShOut VSShadow(VertIn v)
+{
+	ShOut o;
+	float4 wp = mul(float4(v.pos.xyz, 1.0), m3d_world);
+	o.pos = mul(wp, m3d_vp);
+	o.cpos = o.pos;
+	o.uv = v.uv;
+	return o;
+}
+
+float4 PSShadow(ShOut i) : TARGET
+{
+	if (mat_par.z > 0.0) {
+		float a = base_color.a * mat_par2.w;
+		if (mat_par2.x > 0.5)
+			a *= base_tex.Sample(lin_wrap, i.uv).a;
+		if (a < mat_par.z)
+			discard;
+	}
+	return float4(i.cpos.z / i.cpos.w, 0.0, 0.0, 1.0);
+}
+
+// full screen passes (OBS ortho via ViewProj)
+struct FsIn {
+	float4 pos : POSITION;
+	float2 uv : TEXCOORD0;
+};
+
+FsIn VSFs(FsIn v)
+{
+	FsIn o;
+	o.pos = mul(float4(v.pos.xyz, 1.0), ViewProj);
+	o.uv = v.uv;
+	return o;
+}
+
+float4 PSGradient(FsIn i) : TARGET
+{
+	float4 c = lerp(bg_top, bg_bottom, saturate(i.uv.y));
+	return float4(c.rgb * c.a, c.a);
+}
+
+float4 PSImage(FsIn i) : TARGET
+{
+	float4 c = image.Sample(lin_clamp, i.uv);
+	return float4(c.rgb * c.a, c.a);
+}
+
+// premultiplied copy (downsample with a linear sampler)
+float4 PSCopy(FsIn i) : TARGET
+{
+	return image.Sample(lin_clamp, i.uv);
+}
+
+// FXAA (simplified 3.11 quality, luma from rgb)
+float luma(float4 c)
+{
+	return dot(c.rgb, float3(0.299, 0.587, 0.114));
+}
+
+float4 PSFxaa(FsIn i) : TARGET
+{
+	float2 uv = i.uv;
+	float4 cM = image.Sample(lin_clamp, uv);
+	float lM = luma(cM);
+	float lN = luma(image.Sample(lin_clamp, uv + float2(0.0, -texel.y)));
+	float lS = luma(image.Sample(lin_clamp, uv + float2(0.0, texel.y)));
+	float lE = luma(image.Sample(lin_clamp, uv + float2(texel.x, 0.0)));
+	float lW = luma(image.Sample(lin_clamp, uv + float2(-texel.x, 0.0)));
+	float lMax = max(max(max(lN, lS), max(lE, lW)), lM);
+	float lMin = min(min(min(lN, lS), min(lE, lW)), lM);
+	float range = lMax - lMin;
+	if (range < max(0.0312, lMax * 0.125))
+		return cM;
+	float lNW = luma(image.Sample(lin_clamp, uv + float2(-texel.x, -texel.y)));
+	float lNE = luma(image.Sample(lin_clamp, uv + float2(texel.x, -texel.y)));
+	float lSW = luma(image.Sample(lin_clamp, uv + float2(-texel.x, texel.y)));
+	float lSE = luma(image.Sample(lin_clamp, uv + float2(texel.x, texel.y)));
+	float edgeH = abs(lNW + lNE - 2.0 * lN) + 2.0 * abs(lW + lE - 2.0 * lM) + abs(lSW + lSE - 2.0 * lS);
+	float edgeV = abs(lNW + lSW - 2.0 * lW) + 2.0 * abs(lN + lS - 2.0 * lM) + abs(lNE + lSE - 2.0 * lE);
+	bool horz = edgeH >= edgeV;
+	float l1 = horz ? lN : lW;
+	float l2 = horz ? lS : lE;
+	float g1 = abs(l1 - lM), g2 = abs(l2 - lM);
+	float step_len = horz ? texel.y : texel.x;
+	float lLocal;
+	float grad;
+	if (g1 >= g2) {
+		step_len = -step_len;
+		lLocal = 0.5 * (l1 + lM);
+		grad = g1;
+	} else {
+		lLocal = 0.5 * (l2 + lM);
+		grad = g2;
+	}
+	float2 cur = uv;
+	if (horz)
+		cur.y += step_len * 0.5;
+	else
+		cur.x += step_len * 0.5;
+	float2 off = horz ? float2(texel.x, 0.0) : float2(0.0, texel.y);
+	float2 u1 = cur - off, u2 = cur + off;
+	float e1 = luma(image.Sample(lin_clamp, u1)) - lLocal;
+	float e2 = luma(image.Sample(lin_clamp, u2)) - lLocal;
+	bool d1 = abs(e1) >= grad * 0.25;
+	bool d2 = abs(e2) >= grad * 0.25;
+	for (int k = 0; k < 8; k++) {
+		if (d1 && d2)
+			break;
+		float st = (k < 1) ? 1.0 : ((k < 2) ? 1.5 : ((k < 5) ? 2.0 : ((k < 6) ? 4.0 : 8.0)));
+		if (!d1) {
+			u1 -= off * st;
+			e1 = luma(image.Sample(lin_clamp, u1)) - lLocal;
+			d1 = abs(e1) >= grad * 0.25;
+		}
+		if (!d2) {
+			u2 += off * st;
+			e2 = luma(image.Sample(lin_clamp, u2)) - lLocal;
+			d2 = abs(e2) >= grad * 0.25;
+		}
+	}
+	float dist1 = horz ? (uv.x - u1.x) : (uv.y - u1.y);
+	float dist2 = horz ? (u2.x - uv.x) : (u2.y - uv.y);
+	bool near1 = dist1 < dist2;
+	float dmin = min(dist1, dist2);
+	float edge_len = dist1 + dist2;
+	float pix_off = -dmin / max(edge_len, 1e-6) + 0.5;
+	bool lM_small = lM < lLocal;
+	bool good = ((near1 ? e1 : e2) < 0.0) != lM_small;
+	float final_off = good ? pix_off : 0.0;
+	float lAvg = (1.0 / 12.0) * (2.0 * (lN + lS + lE + lW) + lNW + lNE + lSW + lSE);
+	float sub = saturate(abs(lAvg - lM) / range);
+	sub = smoothstep(0.0, 1.0, sub);
+	float sub_off = sub * sub * 0.75;
+	final_off = max(final_off, sub_off);
+	float2 fuv = uv;
+	if (horz)
+		fuv.y += final_off * step_len;
+	else
+		fuv.x += final_off * step_len;
+	return image.Sample(lin_clamp, fuv);
+}
+
+// overlays: world-space lines / grid
+struct LineIn {
+	float4 pos : POSITION;
+};
+
+struct LineOut {
+	float4 pos : POSITION;
+	float3 wpos : TEXCOORD0;
+};
+
+LineOut VSLine(LineIn v)
+{
+	LineOut o;
+	o.pos = mul(float4(v.pos.xyz, 1.0), m3d_vp);
+	o.wpos = v.pos.xyz;
+	return o;
+}
+
+float4 PSLine(LineOut i) : TARGET
+{
+	return float4(line_color.rgb * line_color.a, line_color.a);
+}
+
+float grid_line(float2 p, float scale)
+{
+	float2 g = abs(frac(p / scale - 0.5) - 0.5) / (fwidth(p) / scale);
+	float l = min(g.x, g.y);
+	return 1.0 - saturate(l);
+}
+
+float4 PSGrid(LineOut i) : TARGET
+{
+	float2 p = i.wpos.xz;
+	float d = distance(cam_pos, i.wpos);
+	float fade = saturate(1.0 - d / max(fog_par.z, 1.0));
+	float g1 = grid_line(p, 1.0) * 0.35;
+	float g10 = grid_line(p, 10.0) * 0.6;
+	float a = max(g1, g10);
+	float3 col = float3(0.55, 0.55, 0.55);
+	float2 fw = fwidth(p);
+	float ax = 1.0 - saturate(abs(p.y) / (fw.y * 1.5)); // x axis (z = 0)
+	float az = 1.0 - saturate(abs(p.x) / (fw.x * 1.5)); // z axis (x = 0)
+	if (ax > 0.0) {
+		col = lerp(col, float3(0.9, 0.25, 0.3), ax);
+		a = max(a, ax * 0.9);
+	}
+	if (az > 0.0) {
+		col = lerp(col, float3(0.3, 0.5, 0.95), az);
+		a = max(a, az * 0.9);
+	}
+	a *= fade;
+	if (a <= 0.003)
+		discard;
+	return float4(col * a, a);
+}
+
+technique Lit
+{
+	pass
+	{
+		vertex_shader = VSMesh(v);
+		pixel_shader = PSLit(i);
+	}
+}
+
+technique Layer
+{
+	pass
+	{
+		vertex_shader = VSMesh(v);
+		pixel_shader = PSLayer(i);
+	}
+}
+
+technique Shadow
+{
+	pass
+	{
+		vertex_shader = VSShadow(v);
+		pixel_shader = PSShadow(i);
+	}
+}
+
+technique Gradient
+{
+	pass
+	{
+		vertex_shader = VSFs(v);
+		pixel_shader = PSGradient(i);
+	}
+}
+
+technique Image
+{
+	pass
+	{
+		vertex_shader = VSFs(v);
+		pixel_shader = PSImage(i);
+	}
+}
+
+technique Copy
+{
+	pass
+	{
+		vertex_shader = VSFs(v);
+		pixel_shader = PSCopy(i);
+	}
+}
+
+technique Fxaa
+{
+	pass
+	{
+		vertex_shader = VSFs(v);
+		pixel_shader = PSFxaa(i);
+	}
+}
+
+technique Line
+{
+	pass
+	{
+		vertex_shader = VSLine(v);
+		pixel_shader = PSLine(i);
+	}
+}
+
+technique Grid
+{
+	pass
+	{
+		vertex_shader = VSLine(v);
+		pixel_shader = PSGrid(i);
+	}
+}

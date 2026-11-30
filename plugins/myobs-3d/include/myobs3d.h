@@ -170,8 +170,8 @@ typedef struct m3d_renderer m3d_renderer;
 m3d_renderer *m3d_renderer_create(void); /* graphics thread */
 void m3d_renderer_destroy(m3d_renderer *r);
 /* Renders the scene (locks it) into the renderer's own target and returns it (valid until the
- * next call). Premultiplied alpha is NOT used: rgb is straight, a = coverage (1 unless the
- * background is transparent). */
+ * next call). Output is PREMULTIPLIED alpha (draw it with gs_blend_function(GS_BLEND_ONE,
+ * GS_BLEND_INVSRCALPHA)); a = 1 unless the background is transparent. */
 gs_texture_t *m3d_renderer_render(m3d_renderer *r, m3d_scene *s, const struct m3d_view *v, uint32_t w, uint32_t h,
 				  const struct m3d_render_opts *opts);
 /* m3d_renderer_render + draws the result at (0,0)-(w,h) with the current ortho/viewport. */
