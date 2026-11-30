@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.28...3.30)
 
-# myobs-ai: AI Background (segmentation / matting), AI Low-light Enhance, AI Face Framing, AI Upscale (video) and
-# AI Noise Removal (audio) filters.
+# myobs-ai: AI Background (segmentation / matting), AI Low-light Enhance, AI Face Framing, AI Upscale (video),
+# AI Detect (objects / faces, tracking, masks, zones) and AI Noise Removal (audio) filters.
 # Inference runs on ONNX Runtime with the DirectML execution provider (any DirectX 12 GPU: NVIDIA, AMD, Intel,
 # Qualcomm), with a CPU fallback. ONNX Runtime, DirectML and the models are downloaded at configure time from
 # pinned URLs and checked against SHA256 hashes (nothing binary is committed). See LICENSES/README.txt.
@@ -96,6 +96,12 @@ set(
   "realesr-general-x4v3.onnx|https://huggingface.co/SteveShines-0123/realesr-general-x4v3-onnx/resolve/dc03059ed8bdff19810de722e46573a9e2fe6008/realesr-general-x4v3.onnx|7bc44e7f543da864a669e1840e30d82f8ae39ed213507b458415ec472e479aeb"
   # DeepFilterNet 3 (MIT or Apache-2.0), torchDF single-graph streaming export
   "deepfilternet3_streaming.onnx|https://huggingface.co/kimtos-labs/denoiser-dfn3/resolve/888f33c41851d7168ae31c3637c323b9e2f3c2a4/denoiser_model.onnx|fe5eb64fa2e4154c83f8e4935e82871c850c154387ee892e0ab65fe179e7d8c9"
+  # EdgeYOLO tiny (Apache-2.0, LSH9832/edgeyolo) COCO 80 classes at three input sizes, and YuNet 2023mar (MIT,
+  # OpenCV Zoo), as published by royshil/obs-detect (archived), pinned to its last commit
+  "edgeyolo_tiny_lrelu_coco_256x416.onnx|https://raw.githubusercontent.com/royshil/obs-detect/a4f4928e26b915ceaf0fc2d545d284ca1ea4bbfa/data/models/edgeyolo_tiny_lrelu_coco_256x416.onnx|02e81cfd493692d31903dd55997005bd83d54e2538fff8a20a61c9b173983f5b"
+  "edgeyolo_tiny_lrelu_coco_480x800.onnx|https://raw.githubusercontent.com/royshil/obs-detect/a4f4928e26b915ceaf0fc2d545d284ca1ea4bbfa/data/models/edgeyolo_tiny_lrelu_coco_480x800.onnx|aaa550095e6b2f57899bd683fa5a71cbc6f9db87b54527d6e9271ded1e83b371"
+  "edgeyolo_tiny_lrelu_coco_736x1280.onnx|https://raw.githubusercontent.com/royshil/obs-detect/a4f4928e26b915ceaf0fc2d545d284ca1ea4bbfa/data/models/edgeyolo_tiny_lrelu_coco_736x1280.onnx|52f19e710544d49998452fb43b1af56a5d9ab98ea45ff83dd46c516691a6716a"
+  "face_detection_yunet_2023mar.onnx|https://raw.githubusercontent.com/royshil/obs-detect/a4f4928e26b915ceaf0fc2d545d284ca1ea4bbfa/data/models/face_detection_yunet_2023mar.onnx|8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
 )
 
 foreach(_m IN LISTS _ai_models)
@@ -132,13 +138,22 @@ target_sources(
     face-filter.c
     upscale-filter.c
     denoise-filter.c
+    detect-filter.c
+    detect-filter.h
+    detect-model.c
+    detect-render.c
+    detect-sort.c
+    detect-sort.h
+    detect-rules.c
+    ai-font.c
+    ai-font.h
 )
 
 # ONNX Runtime is loaded at runtime from the plugin folder (LoadLibraryEx with the full path), never linked: Windows
 # ships an old onnxruntime.dll / DirectML.dll in System32 that would otherwise win the DLL search.
 target_include_directories(myobs-ai PRIVATE "${MYOBS_ORT_DIR}/build/native/include")
 target_compile_definitions(myobs-ai PRIVATE MYOBS_AI_HAVE_RVM=$<BOOL:${MYOBS_AI_GPL3_MODELS}>)
-target_link_libraries(myobs-ai PRIVATE OBS::libobs OBS::w32-pthreads dxgi dxguid)
+target_link_libraries(myobs-ai PRIVATE OBS::libobs OBS::frontend-api OBS::w32-pthreads dxgi dxguid)
 
 configure_file(cmake/windows/obs-module.rc.in myobs-ai.rc)
 target_sources(myobs-ai PRIVATE myobs-ai.rc)

@@ -1,0 +1,2 @@
+EdgeYOLO (edgeyolo_tiny_lrelu_coco_*.onnx), Copyright 2023 Shihan Liu, https://github.com/LSH9832/edgeyolo
+Licensed under the Apache License, Version 2.0 (see Apache-2.0.txt).

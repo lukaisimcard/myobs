@@ -1,0 +1,240 @@
+// AI Detect (myobs) shaders. Values are the source's nonlinear sRGB (framebuffer sRGB conversion is off).
+
+uniform float4x4 ViewProj;
+uniform texture2d image;   // source (straight alpha) or composite (premultiplied)
+uniform texture2d mask;    // R8 object mask
+uniform texture2d bgtex;   // blurred source / sticker image
+uniform texture2d segtex;  // R8 segmentation tiles side by side
+uniform float2 texel = {0.0, 0.0};      // blur step in uv
+uniform float4 color = {0.0, 0.0, 0.0, 1.0};      // straight alpha
+uniform float4 uvxf = {1.0, 1.0, 0.0, 0.0};       // uv = uv * xy + zw
+uniform float2 size = {1.0, 1.0};       // quad size in px
+uniform float2 half_size = {1.0, 1.0};  // box half size in px (shape)
+uniform float radius = 0.0;      // corner radius px
+uniform float thick = 1.0;       // outline thickness px
+uniform float corner = 0.0;      // corner bracket length px (0 = full outline)
+uniform float fill = 0.0;        // fill opacity inside the box
+uniform float feather = 1.0;     // mask edge softness px
+uniform float shape = 0.0;       // 0 rect, 1 rounded, 2 ellipse
+uniform float4 segxf = {1.0, 1.0, 0.0, 0.0};      // tile-local seg uv = p * xy + zw (p = px from the quad center)
+uniform float segtile = -1.0;     // tile index, < 0 = no segmentation
+uniform float segtiles = 8.0;    // tiles in the atlas
+uniform float invert = 0.0;
+uniform float2 pix = {0.01, 0.01};        // pixelate block in uv
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+struct VertColor {
+	float4 pos   : POSITION;
+	float4 col   : COLOR;
+	float2 uv    : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData v_out;
+	v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	v_out.uv  = v_in.uv;
+	return v_out;
+}
+
+VertColor VSColor(VertColor v_in)
+{
+	VertColor v_out;
+	v_out.pos   = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	v_out.col   = v_in.col;
+	v_out.uv    = v_in.uv;
+	return v_out;
+}
+
+float sd_round_rect(float2 p, float2 b, float r)
+{
+	float2 q = abs(p) - (b - r);
+	return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+float sd_shape(float2 p)
+{
+	if (shape > 1.5) {
+		float2 q = p / max(half_size, float2(1.0, 1.0));
+		return (length(q) - 1.0) * min(half_size.x, half_size.y);
+	}
+	return sd_round_rect(p, half_size, shape > 0.5 ? radius : 0.0);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// mask building (drawn with MAX blending into an R8 target)
+
+float4 PSMaskBox(VertData v_in) : TARGET
+{
+	float2 p = (v_in.uv - 0.5) * size;
+	float d = sd_shape(p);
+	float a = saturate(0.5 - d / max(feather, 1.0));
+	if (segtile >= 0.0) {
+		float2 t = p * segxf.xy + segxf.zw;
+		float inside = step(0.0, t.x) * step(t.x, 1.0) * step(0.0, t.y) * step(t.y, 1.0);
+		float s = segtex.Sample(def_sampler, float2((segtile + saturate(t.x)) / segtiles, saturate(t.y))).r;
+		a *= smoothstep(0.3, 0.7, s) * inside;
+	}
+	return float4(a, a, a, a);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// composites (source straight alpha in, premultiplied out)
+
+float mask_at(float2 uv)
+{
+	float m = mask.Sample(def_sampler, uv).r;
+	return lerp(m, 1.0 - m, invert);
+}
+
+float4 PSPlain(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv);
+	return float4(c.rgb * c.a, c.a);
+}
+
+float4 PSBlurMask(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv);
+	float3 b = bgtex.Sample(def_sampler, v_in.uv).rgb;
+	float3 rgb = lerp(c.rgb, b, mask_at(v_in.uv));
+	return float4(rgb * c.a, c.a);
+}
+
+float4 PSPixelate(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv);
+	float2 base = floor(v_in.uv / pix) * pix;
+	float3 acc = float3(0.0, 0.0, 0.0);
+	for (int y = 0; y < 4; y++) {
+		for (int x = 0; x < 4; x++)
+			acc += image.Sample(def_sampler, base + pix * (float2((float)x, (float)y) + 0.5) / 4.0).rgb;
+	}
+	float3 rgb = lerp(c.rgb, acc / 16.0, mask_at(v_in.uv));
+	return float4(rgb * c.a, c.a);
+}
+
+float4 PSSolidMask(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv);
+	float m = mask_at(v_in.uv) * color.a;
+	float3 rgb = lerp(c.rgb, color.rgb, m);
+	return float4(rgb * c.a, c.a);
+}
+
+float4 PSTransparent(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv);
+	float a = c.a * (1.0 - mask_at(v_in.uv));
+	return float4(c.rgb * a, a);
+}
+
+float4 PSBinary(VertData v_in) : TARGET
+{
+	float m = mask_at(v_in.uv);
+	return float4(m, m, m, 1.0);
+}
+
+float4 PSBlur(VertData v_in) : TARGET
+{
+	float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+	float wsum = 0.0;
+	for (int i = -12; i <= 12; i++) {
+		float x = (float)i / 12.0;
+		float g = exp(-x * x * 4.5);
+		acc += image.Sample(def_sampler, v_in.uv + texel * (float)i) * g;
+		wsum += g;
+	}
+	return acc / wsum;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// overlay (premultiplied out)
+
+float4 PSBox(VertData v_in) : TARGET
+{
+	float2 p = (v_in.uv - 0.5) * size;
+	float d = sd_round_rect(p, half_size, radius);
+	float line_a = saturate(thick * 0.5 + 0.5 - abs(d));
+	if (corner > 0.0) {
+		// corner brackets: only the outline within `corner` px of each corner
+		float2 q = abs(p);
+		line_a *= step(half_size.x - corner, q.x) * step(half_size.y - corner, q.y);
+	}
+	float fill_a = fill * saturate(0.5 - d);
+	float a = max(line_a * color.a, fill_a * color.a);
+	return float4(color.rgb * a, a);
+}
+
+float4 PSColored(VertColor v_in) : TARGET
+{
+	return float4(v_in.col.rgb * v_in.col.a, v_in.col.a);
+}
+
+float4 PSText(VertColor v_in) : TARGET
+{
+	float a = image.Sample(def_sampler, v_in.uv).r * v_in.col.a;
+	return float4(v_in.col.rgb * a, a);
+}
+
+float4 PSSticker(VertData v_in) : TARGET
+{
+	float4 c = bgtex.Sample(def_sampler, v_in.uv);
+	return float4(c.rgb * c.a, c.a);
+}
+
+// built-in smiley sticker (signed distance shapes in a unit quad)
+float4 PSSmiley(VertData v_in) : TARGET
+{
+	float2 p = (v_in.uv - 0.5) * 2.0;
+	float px = 2.0 / max(size.x, 1.0);
+	float face = saturate(0.5 - (length(p) - 0.96) / px);
+	float3 col = float3(1.0, 0.82, 0.1);
+	float edge = saturate(0.5 - (abs(length(p) - 0.93) - 0.035) / px);
+	float eye = saturate(0.5 - (length((p - float2(-0.33, -0.28)) * float2(1.0, 0.7)) - 0.12) / px);
+	eye = max(eye, saturate(0.5 - (length((p - float2(0.33, -0.28)) * float2(1.0, 0.7)) - 0.12) / px));
+	float r = length(p - float2(0.0, 0.05));
+	float mouth = saturate(0.5 - (abs(r - 0.55) - 0.06) / px) * step(0.25, p.y);
+	float dark = max(edge, max(eye, mouth));
+	col = lerp(col, float3(0.35, 0.2, 0.05), dark);
+	return float4(col * face, face);
+}
+
+// final crop / copy of the premultiplied composite
+float4 PSCropPM(VertData v_in) : TARGET
+{
+	return image.Sample(def_sampler, v_in.uv * uvxf.xy + uvxf.zw);
+}
+
+// crop of the straight-alpha source
+float4 PSCrop(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv * uvxf.xy + uvxf.zw);
+	return float4(c.rgb * c.a, c.a);
+}
+
+technique MaskBox { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSMaskBox(v_in); } }
+technique Plain { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSPlain(v_in); } }
+technique BlurMask { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSBlurMask(v_in); } }
+technique Pixelate { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSPixelate(v_in); } }
+technique SolidMask { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSSolidMask(v_in); } }
+technique Transparent { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSTransparent(v_in); } }
+technique Binary { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSBinary(v_in); } }
+technique Blur { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSBlur(v_in); } }
+technique Box { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSBox(v_in); } }
+technique Colored { pass { vertex_shader = VSColor(v_in); pixel_shader = PSColored(v_in); } }
+technique Text { pass { vertex_shader = VSColor(v_in); pixel_shader = PSText(v_in); } }
+technique Sticker { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSSticker(v_in); } }
+technique Smiley { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSSmiley(v_in); } }
+technique CropPM { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSCropPM(v_in); } }
+technique Crop { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSCrop(v_in); } }

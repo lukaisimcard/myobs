@@ -9,7 +9,7 @@ OBS_MODULE_USE_DEFAULT_LOCALE("myobs-ai", "en-US")
 
 MODULE_EXPORT const char *obs_module_description(void)
 {
-	return "myobs AI filters: background removal / blur / replace, low-light enhance, face framing, upscale and noise removal (ONNX Runtime, DirectML)";
+	return "myobs AI filters: background removal / blur / replace, low-light enhance, face framing, upscale, object detection and noise removal (ONNX Runtime, DirectML)";
 }
 
 extern struct obs_source_info myobs_ai_background_filter;
@@ -17,12 +17,18 @@ extern struct obs_source_info myobs_ai_lowlight_filter;
 extern struct obs_source_info myobs_ai_face_filter;
 extern struct obs_source_info myobs_ai_upscale_filter;
 extern struct obs_source_info myobs_ai_denoise_filter;
+extern struct obs_source_info myobs_ai_detect_filter;
 
-static gs_effect_t *g_effect;
+static gs_effect_t *g_effect, *g_detect_effect;
 
 gs_effect_t *myobs_ai_effect(void)
 {
 	return g_effect;
+}
+
+gs_effect_t *myobs_ai_detect_effect(void)
+{
+	return g_detect_effect;
 }
 
 /* data/models/<file>, or models/<file> next to the plugin DLL (build folder) */
@@ -64,6 +70,16 @@ bool obs_module_load(void)
 	bfree(err);
 	bfree(path);
 
+	path = obs_module_file("detect.effect");
+	err = NULL;
+	obs_enter_graphics();
+	g_detect_effect = path ? gs_effect_create_from_file(path, &err) : NULL;
+	obs_leave_graphics();
+	if (!g_detect_effect)
+		blog(LOG_ERROR, "[myobs-ai] could not load detect.effect: %s", err ? err : "(missing)");
+	bfree(err);
+	bfree(path);
+
 	if (!ai_ort_init())
 		blog(LOG_WARNING, "[myobs-ai] ONNX Runtime not available, the AI filters pass video through");
 
@@ -72,6 +88,7 @@ bool obs_module_load(void)
 	obs_register_source(&myobs_ai_face_filter);
 	obs_register_source(&myobs_ai_upscale_filter);
 	obs_register_source(&myobs_ai_denoise_filter);
+	obs_register_source(&myobs_ai_detect_filter);
 	return true;
 }
 
@@ -80,6 +97,8 @@ void obs_module_unload(void)
 	ai_ort_shutdown();
 	obs_enter_graphics();
 	gs_effect_destroy(g_effect);
+	gs_effect_destroy(g_detect_effect);
 	g_effect = NULL;
+	g_detect_effect = NULL;
 	obs_leave_graphics();
 }
