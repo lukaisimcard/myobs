@@ -26,6 +26,8 @@ Runs a private copy in `.cache\private\<lane>` with your freshly built plugin DL
 copy. It closes only the process it started. Never kill or close any other obs64.exe (the user's).
 Put test collections in `build_x64\rundir\RelWithDebInfo\config\obs-studio\basic\scenes\<lane>-test.json`.
 Use `--env KEY=VAL` for test hooks. Look at the screenshot to check rendering.
+The test window opens off-screen, without focus and without a taskbar button (user request: no windows popping up),
+and --shot still captures it. Never pass --visible unless the user asks. No stress/soak runs in visible windows.
 
 Build one target: `myobs\scripts\with_lock.bat myobs\scripts\build_target.bat <target>`. While the user
 runs myobs, the copy into rundir may fail because the DLL is locked. That is fine if your .dll in

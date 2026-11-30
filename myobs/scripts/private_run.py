@@ -23,6 +23,8 @@ ap.add_argument("--wait", type=float, default=15)
 ap.add_argument("--env", action="append", default=[])
 ap.add_argument("--pattern", default="myobs|error|warning")
 ap.add_argument("--shot", default=None)
+ap.add_argument("--visible", action="store_true",
+                help="show the test window on screen (default: off-screen, no focus, no taskbar button)")
 a = ap.parse_args()
 if a.collection.lower() == "untitled":
     sys.exit("refusing to use the user's Untitled collection; make your own test collection")
@@ -78,8 +80,52 @@ for kv in a.env:
 logs = os.path.join(td, "config", "obs-studio", "logs")
 os.makedirs(logs, exist_ok=True)
 t0 = time.time()
+si = subprocess.STARTUPINFO()
+if not a.visible:
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 4  # SW_SHOWNOACTIVATE: never steal focus from the user
 p = subprocess.Popen([os.path.join(binp, "obs64.exe"), "--multi", "--disable-shutdown-check",
-                      "--collection", a.collection], cwd=binp, env=env)
+                      "--collection", a.collection], cwd=binp, env=env, startupinfo=si)
+
+# Keep every window of the test process off-screen and off the taskbar, so test runs never pop
+# up in front of the user. PrintWindow still captures off-screen windows for --shot.
+stop_hide = False
+def hide_loop():
+    import ctypes.wintypes as w
+    u = ctypes.windll.user32
+    u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+    u.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+    u.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    u.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                               ctypes.c_int, ctypes.c_uint]
+    proc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    vx, vw = u.GetSystemMetrics(76), u.GetSystemMetrics(78)  # virtual screen left / width
+    off_x = vx + vw + 400
+    def cb(h, _):
+        pid = ctypes.c_ulong()
+        u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        if pid.value != p.pid or not u.IsWindowVisible(h):
+            return True
+        r = w.RECT()
+        u.GetWindowRect(h, ctypes.byref(r))
+        ex = u.GetWindowLongPtrW(h, -20)  # GWL_EXSTYLE
+        want = (ex | 0x80) & ~0x40000     # +WS_EX_TOOLWINDOW, -WS_EX_APPWINDOW (no taskbar button)
+        if want != ex:
+            u.SetWindowLongPtrW(h, -20, want)
+        if r.left < off_x:
+            if os.environ.get("PRIVATE_RUN_DEBUG"):
+                print("hide", hex(h), r.left, r.top, flush=True)
+            # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+            u.SetWindowPos(h, None, off_x, r.top if r.top > -10000 else 0, 0, 0, 0x1 | 0x4 | 0x10 | 0x20)
+        return True
+    fn = proc(cb)
+    while not stop_hide and p.poll() is None:
+        u.EnumWindows(fn, 0)
+        time.sleep(0.03)
+
+if not a.visible:
+    import threading
+    threading.Thread(target=hide_loop, daemon=True).start()
 time.sleep(a.wait)
 
 if a.shot and p.poll() is None:
@@ -122,6 +168,7 @@ if a.shot and p.poll() is None:
     else:
         print("NO WINDOW")
 
+stop_hide = True
 if p.poll() is None:
     p.terminate()  # only the process this script started
     try:
