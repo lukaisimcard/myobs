@@ -96,11 +96,38 @@ static void gradient_tick(void *data, float seconds)
 	g->anim_offset = fmodf(g->anim_offset + g->scroll_speed * seconds, 2.0f);
 }
 
-static void set_color(gs_effect_t *e, const char *name, uint32_t abgr)
+/* uniforms of the shared sources effect, looked up once instead of by name every frame */
+static struct {
+	gs_effect_t *effect;
+	gs_eparam_t *type, *repeat, *count, *col[4], *stops, *dir, *center, *aspect, *radius, *offset, *oklab;
+} gp;
+
+static void cache_params(gs_effect_t *e)
+{
+	if (gp.effect == e)
+		return;
+	gp.effect = e;
+	gp.type = gs_effect_get_param_by_name(e, "grad_type");
+	gp.repeat = gs_effect_get_param_by_name(e, "repeat_mode");
+	gp.count = gs_effect_get_param_by_name(e, "color_count");
+	gp.col[0] = gs_effect_get_param_by_name(e, "col0");
+	gp.col[1] = gs_effect_get_param_by_name(e, "col1");
+	gp.col[2] = gs_effect_get_param_by_name(e, "col2");
+	gp.col[3] = gs_effect_get_param_by_name(e, "col3");
+	gp.stops = gs_effect_get_param_by_name(e, "stops");
+	gp.dir = gs_effect_get_param_by_name(e, "dir");
+	gp.center = gs_effect_get_param_by_name(e, "center");
+	gp.aspect = gs_effect_get_param_by_name(e, "aspect");
+	gp.radius = gs_effect_get_param_by_name(e, "radius");
+	gp.offset = gs_effect_get_param_by_name(e, "offset");
+	gp.oklab = gs_effect_get_param_by_name(e, "oklab");
+}
+
+static void set_color(gs_eparam_t *p, uint32_t abgr)
 {
 	struct vec4 c;
 	vec4_from_rgba(&c, abgr);
-	gs_effect_set_vec4(gs_effect_get_param_by_name(e, name), &c);
+	gs_effect_set_vec4(p, &c);
 }
 
 static void gradient_render(void *data, gs_effect_t *effect)
@@ -121,20 +148,19 @@ static void gradient_render(void *data, gs_effect_t *effect)
 	/* scrolling a clamped gradient shows nothing moving: mirror it instead */
 	const int repeat = (g->repeat == 0 && g->scroll_speed != 0.0f) ? 2 : g->repeat;
 
-	gs_effect_set_int(gs_effect_get_param_by_name(e, "grad_type"), g->type);
-	gs_effect_set_int(gs_effect_get_param_by_name(e, "repeat_mode"), repeat);
-	gs_effect_set_int(gs_effect_get_param_by_name(e, "color_count"), g->count);
-	set_color(e, "col0", g->colors[0]);
-	set_color(e, "col1", g->colors[1]);
-	set_color(e, "col2", g->colors[2]);
-	set_color(e, "col3", g->colors[3]);
-	gs_effect_set_vec4(gs_effect_get_param_by_name(e, "stops"), &stops);
-	gs_effect_set_vec2(gs_effect_get_param_by_name(e, "dir"), &dir);
-	gs_effect_set_vec2(gs_effect_get_param_by_name(e, "center"), &center);
-	gs_effect_set_vec2(gs_effect_get_param_by_name(e, "aspect"), &aspect);
-	gs_effect_set_float(gs_effect_get_param_by_name(e, "radius"), g->radius);
-	gs_effect_set_float(gs_effect_get_param_by_name(e, "offset"), g->anim_offset);
-	gs_effect_set_int(gs_effect_get_param_by_name(e, "oklab"), g->oklab ? 1 : 0);
+	cache_params(e);
+	gs_effect_set_int(gp.type, g->type);
+	gs_effect_set_int(gp.repeat, repeat);
+	gs_effect_set_int(gp.count, g->count);
+	for (int i = 0; i < 4; i++)
+		set_color(gp.col[i], g->colors[i]);
+	gs_effect_set_vec4(gp.stops, &stops);
+	gs_effect_set_vec2(gp.dir, &dir);
+	gs_effect_set_vec2(gp.center, &center);
+	gs_effect_set_vec2(gp.aspect, &aspect);
+	gs_effect_set_float(gp.radius, g->radius);
+	gs_effect_set_float(gp.offset, g->anim_offset);
+	gs_effect_set_int(gp.oklab, g->oklab ? 1 : 0);
 
 	const bool previous = gs_framebuffer_srgb_enabled();
 	gs_enable_framebuffer_srgb(true);
