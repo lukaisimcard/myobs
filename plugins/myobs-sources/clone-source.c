@@ -81,6 +81,7 @@ struct clone_source {
 	obs_source_t *showing_ref;  /* strong ref while we hold a showing ref on it */
 	obs_source_t *audio_ref;    /* strong ref while our audio capture callback is attached */
 	bool is_showing;
+	bool mixer_state_set;
 
 	/* rendering (graphics thread) */
 	struct clone_frame *frames;
@@ -169,7 +170,7 @@ static void clone_apply_links(struct clone_source *c)
 	obs_source_t *want_showing = (!loops && c->passthrough == PASS_SHOWING && c->is_showing) ? target : NULL;
 	obs_source_t *want_audio = NULL;
 	if (c->audio && target && (obs_source_get_output_flags(target) & OBS_SOURCE_AUDIO) &&
-	    !(obs_source_get_output_flags(target) & OBS_SOURCE_COMPOSITE))
+	    !(obs_source_get_output_flags(target) & OBS_SOURCE_COMPOSITE) && obs_source_audio_active(target))
 		want_audio = target;
 
 	pthread_mutex_lock(&c->mutex);
@@ -219,6 +220,17 @@ static void clone_apply_links(struct clone_source *c)
 		pthread_mutex_unlock(&c->mutex);
 		obs_source_add_audio_capture_callback(want_audio, clone_audio_cb, c);
 	}
+
+	/* only show the clone in the mixer when it really carries audio */
+	const bool has_audio = want_audio != NULL;
+	obs_data_t *priv = obs_source_get_private_settings(c->self);
+	const bool was_hidden = obs_data_get_bool(priv, "mixer_hidden");
+	if (was_hidden == has_audio || !c->mixer_state_set) {
+		obs_data_set_bool(priv, "mixer_hidden", !has_audio);
+		obs_source_set_audio_active(c->self, has_audio);
+		c->mixer_state_set = true;
+	}
+	obs_data_release(priv);
 	obs_source_release(target);
 }
 

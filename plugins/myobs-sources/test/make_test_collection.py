@@ -12,8 +12,11 @@ Canvas 1920x1080, 4x4 grid of 480x270 cells:
 With MYOBS_SOURCES_TEST=1 the freeze freezes after 3 s and the replays start after 4 s.
 """
 import json
+import math
 import os
+import struct
 import uuid
+import wave
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 CONFIG = os.path.join(ROOT, "build_x64", "rundir", "RelWithDebInfo", "config", "obs-studio")
@@ -77,10 +80,23 @@ def main():
         source("Stopwatch", "myobs_timer_source", {"mode": 2, "format": "{mm}:{ss}.{t}", "color": 0xFF40FFFF}),
         source("CloneOfClone", "myobs_clone_source", {"source": "CloneCrop"}),
     ]
+    # audio: a quiet looping tone and a clone of it (the only clone that should be in the mixer)
+    wav = os.path.join(ROOT, ".cache", "sources-tone.wav")
+    with wave.open(wav, "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(48000)
+        wf.writeframes(b"".join(struct.pack("<hh", v, v) for v in
+                                 (int(1000 * math.sin(2 * math.pi * 440 * n / 48000)) for n in range(48000))))
+    extra = [source("Tone", "ffmpeg_source", {"local_file": wav, "looping": True, "is_local_file": True}),
+             source("CloneTone", "myobs_clone_source", {"source": "Tone"})]
     sources, items = [], []
     for i, s in enumerate(cells):
         sources.append(s)
         items.append(item(s, len(items) + 1, (i % 4) * CW, (i // 4) * CH))
+    for s in extra:  # off-canvas, audio only
+        sources.append(s)
+        items.append(item(s, len(items) + 1, 1920, 1080))
     scene = source("Scene", "scene", {"id_counter": len(items), "custom_size": False, "items": items})
     sources.append(scene)
     data = {
