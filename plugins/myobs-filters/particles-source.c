@@ -57,6 +57,8 @@ struct particles_source {
 	uint32_t rng;
 	float spawn_acc;
 	float time;
+	uint64_t drawn_ts;
+	bool drawn;
 	volatile long pending_bursts;
 
 	/* settings */
@@ -402,13 +404,9 @@ static void set_vertex(struct gs_vb_data *vbd, size_t v, float x, float y, uint3
 	t[3] = shade;
 }
 
-static void particles_render(void *data, gs_effect_t *effect)
+/* Builds the vertex buffer and draws the particles into s->render. */
+static bool particles_draw(struct particles_source *s)
 {
-	UNUSED_PARAMETER(effect);
-	struct particles_source *s = data;
-	if (!s->count)
-		return;
-
 	struct gs_vb_data *vbd = gs_vertexbuffer_get_data(s->vb);
 	const float shape = (float)s->style;
 	size_t v = 0;
@@ -453,15 +451,19 @@ static void particles_render(void *data, gs_effect_t *effect)
 		set_vertex(vbd, v++, x3, y3, color, 1.0f, 1.0f, shape, shade);
 	}
 	if (!v)
-		return;
+		return false;
 
+	/* upload only the vertices in use (the buffer holds HARD_MAX particles) */
+	const size_t cap = vbd->num;
+	vbd->num = v;
 	gs_vertexbuffer_flush(s->vb);
+	vbd->num = cap;
 
 	/* draw into a texture of the source size so particles outside the
 	 * source bounds are clipped like any other source */
 	gs_texrender_reset(s->render);
 	if (!gs_texrender_begin(s->render, s->cx, s->cy))
-		return;
+		return false;
 	struct vec4 clear;
 	vec4_zero(&clear);
 	gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
@@ -482,6 +484,25 @@ static void particles_render(void *data, gs_effect_t *effect)
 	gs_blend_state_pop();
 	gs_load_vertexbuffer(NULL);
 	gs_texrender_end(s->render);
+	return true;
+}
+
+static void particles_render(void *data, gs_effect_t *effect)
+{
+	UNUSED_PARAMETER(effect);
+	struct particles_source *s = data;
+	if (!s->count)
+		return;
+
+	/* build and draw once per frame, also when the source is shown in several
+	 * scenes or projectors */
+	const uint64_t ts = obs_get_video_frame_time();
+	if (ts != s->drawn_ts || !s->drawn) {
+		s->drawn = particles_draw(s);
+		s->drawn_ts = ts;
+	}
+	if (!s->drawn)
+		return;
 
 	gs_texture_t *tex = gs_texrender_get_texture(s->render);
 	if (!tex)
