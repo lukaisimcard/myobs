@@ -18,6 +18,7 @@
 #include <QApplication>
 #include <QDialog>
 #include <QDockWidget>
+#include <QFile>
 #include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
@@ -360,6 +361,52 @@ void NoteThemeChoice()
 	blog(LOG_INFO, "[myobs] theme %s chosen by hand", cur);
 }
 
+/* Safety net: Qt silently drops the whole application style sheet when it can't parse it (the app
+ * then looks like plain Yami). Probe-parse the active sheet on a throwaway widget; if it fails, reload
+ * the theme from disk once (covers a theme file read while it was being rewritten), and if that
+ * still fails, fall back to myobs Black for this session. */
+QtMessageHandler g_prevHandler = nullptr;
+bool g_parseFailed = false;
+
+void ProbeHandler(QtMsgType type, const QMessageLogContext &ctx, const QString &msg)
+{
+	if (msg.contains("Could not parse"))
+		g_parseFailed = true;
+	if (g_prevHandler)
+		g_prevHandler(type, ctx, msg);
+}
+
+bool StyleSheetParses()
+{
+	g_parseFailed = false;
+	g_prevHandler = qInstallMessageHandler(ProbeHandler);
+	{
+		QWidget probe;
+		probe.setStyleSheet(qApp->styleSheet());
+		probe.ensurePolished();
+	}
+	qInstallMessageHandler(g_prevHandler);
+	return !g_parseFailed;
+}
+
+void CheckStyleSheet()
+{
+	OBSTheme *t = App()->GetTheme();
+	if (!t || qApp->styleSheet().isEmpty() || StyleSheetParses())
+		return;
+	QString id = t->id;
+	blog(LOG_WARNING, "[myobs] style sheet of theme %s did not parse, reloading it", QT_TO_UTF8(id));
+	if (App()->SetTheme(id) && StyleSheetParses()) {
+		blog(LOG_INFO, "[myobs] theme %s reloaded fine", QT_TO_UTF8(id));
+		return;
+	}
+	if (id != kBlack && App()->SetTheme(kBlack) && StyleSheetParses())
+		blog(LOG_ERROR, "[myobs] theme %s style sheet is broken, using myobs Black for this session",
+		     QT_TO_UTF8(id));
+	else
+		blog(LOG_ERROR, "[myobs] theme %s style sheet is broken", QT_TO_UTF8(id));
+}
+
 QWidget *FindTopByClass(const char *cls)
 {
 	for (QWidget *w : QApplication::topLevelWidgets())
@@ -374,6 +421,13 @@ void ThemeTest(OBSBasic *main)
 	if (out.isEmpty())
 		return;
 	QString srcName = qEnvironmentVariable("MYOBS_THEMETEST_SOURCE", "Blue");
+	{
+		QFile f(out + "/composed.qss");
+		if (f.open(QIODevice::WriteOnly))
+			f.write(qApp->styleSheet().toUtf8());
+		blog(LOG_INFO, "[myobs] themetest style sheet %d chars, parses: %s", (int)qApp->styleSheet().size(),
+		     StyleSheetParses() ? "yes" : "NO");
+	}
 	auto shot = [out](QWidget *w, const QString &name) {
 		bool ok = w && w->grab().save(out + "/" + name + ".png");
 		blog(LOG_INFO, "[myobs] themetest shot %s: %s", name.toUtf8().constData(), ok ? "saved" : "FAILED");
@@ -526,6 +580,9 @@ void ThemeTest(OBSBasic *main)
 
 void MyobsThemeInit(OBSBasic *main)
 {
+	if (qEnvironmentVariableIsSet("MYOBS_THEMETEST_BREAKQSS")) /* dev: simulate an unparsable sheet */
+		qApp->setStyleSheet(qApp->styleSheet() + "\nQWidget { color: ");
+	CheckStyleSheet();
 	MigrateTheme();
 	InitGlass(main);
 
