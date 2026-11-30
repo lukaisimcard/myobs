@@ -151,6 +151,11 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
 - **Live Captions** (plugins/myobs-captions): offline whisper.cpp (v1.9.6, ggml-base-q8_0, CPU AVX2) audio filter on
   any audio source: language, translate to English, partial results, profanity filter, text source output, .srt
   next to recordings, stream captions; plus a styled Captions source. About 0.8 s per pass on 4 threads.
+- **Chat dock + Chat source**: anonymous Twitch chat (no login, TLS), badges, name colors, sub notices, links, pop out,
+  auto-reconnect; optional on-screen Chat source (myobs-record) with fade in and hide after N s. YouTube needs an API key, not done.
+- **Clips dock**: Clip it! button/hotkey (starts the replay buffer if off), list with thumbnail and length, play, folder,
+  rename, delete to Recycle Bin, optional auto start of the replay buffer.
+- **Compact Stats strip** at the top of the Health dock (FPS, render, lagged, encoder skipped, dropped, bitrate, disk), color coded.
 - **Control docks** (frontend/myobs): Downstream Keyer (overlay scenes on air over every scene, show/hide hotkeys, fade),
   Scene Notes (rich text per scene), Auto Scene Switcher (rules: window, idle, time, audio level, media end).
 - **More docks and tools** (frontend/myobs): Quick Access (search every source, properties/filters/interact, favourites),

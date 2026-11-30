@@ -70,7 +70,8 @@ OBS merges stay easy.
 - Scene templates gallery (Just Chatting, Gaming, Podcast, Tutorial). **done**
 - Undo history panel.
 - Per-scene audio presets.
-- Built-in chat dock (Twitch / YouTube / Kick in one view).
+- Built-in chat dock: Twitch anonymous + Chat overlay source **done**; YouTube/Kick not yet (YouTube needs an API key).
+- Clips dock (replay buffer, thumbnails) **done**. Compact Stats strip in Health dock **done**.
 - Auto chapter markers in recordings when the scene changes. **done**
 - Background auto-update from myobs GitHub releases.
 
