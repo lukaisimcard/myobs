@@ -79,6 +79,36 @@ local function add_at(scene, src, x, y)
 	obs.obs_sceneitem_set_pos(item, pos)
 end
 
+local move_a, move_b
+
+local function build_move()
+	local img = cache .. "test.png"
+	local a = obs.obs_scene_create("VFX Move A")
+	move_a = obs.obs_scene_get_source(a)
+	local src = add_image(a, "mv1", img, 40, 40)
+	local item = obs.obs_scene_find_source(a, "mv1")
+	local crop = obs.obs_sceneitem_crop()
+	crop.left = 100
+	crop.right = 100
+	obs.obs_sceneitem_set_crop(item, crop)
+	local b = obs.obs_scene_create("VFX Move B")
+	move_b = obs.obs_scene_get_source(b)
+	obs.obs_scene_add(b, src)
+	obs.obs_source_release(src)
+	item = obs.obs_scene_find_source(b, "mv1")
+	local pos = obs.vec2()
+	pos.x = 1100
+	pos.y = 500
+	obs.obs_sceneitem_set_pos(item, pos)
+	local sc = obs.vec2()
+	sc.x = 1.2
+	sc.y = 1.2
+	obs.obs_sceneitem_set_scale(item, sc)
+	obs.obs_sceneitem_set_rot(item, 30)
+	obs.obs_source_release(add_image(a, "mv_only_a", cache .. "test_b.png", 1200, 60))
+	obs.obs_source_release(add_image(b, "mv_only_b", cache .. "test_b.png", 60, 600))
+end
+
 local function build()
 	local img = cache .. "test.png"
 	local g = obs.obs_scene_create("VFX Grid")
@@ -171,6 +201,7 @@ local function build()
 	obs.obs_sceneitem_set_scale(item, sc)
 	obs.obs_source_release(bs)
 
+	build_move()
 	obs.obs_frontend_set_current_scene(grid)
 	log("built")
 end
@@ -245,6 +276,32 @@ local function step()
 		log("screenshot zoom")
 		obs.obs_frontend_take_screenshot()
 	elseif tick == 28 then
+		if find_transition("myobs_move_transition") then
+			obs.obs_frontend_set_current_scene(move_a)
+		end
+	elseif tick == 33 then
+		obs.obs_frontend_set_current_scene(move_b)
+	elseif tick == 35 then
+		log("screenshot move")
+		obs.obs_frontend_take_screenshot()
+	elseif tick == 38 then
+		log("screenshot move end")
+		obs.obs_frontend_take_screenshot()
+	elseif tick == 39 then
+		if find_transition("myobs_pagecurl_transition") then
+			obs.obs_frontend_set_current_scene(grid)
+		end
+	elseif tick == 41 then
+		log("screenshot curl")
+		obs.obs_frontend_take_screenshot()
+	elseif tick == 44 then
+		if find_transition("myobs_shatter_transition") then
+			obs.obs_frontend_set_current_scene(sceneb)
+		end
+	elseif tick == 45 or tick == 46 then
+		log("screenshot shatter")
+		obs.obs_frontend_take_screenshot()
+	elseif tick == 49 then
 		log("done")
 		obs.remove_current_callback()
 	end

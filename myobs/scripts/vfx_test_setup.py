@@ -45,7 +45,9 @@ with wave.open(os.path.join(cache, "test.wav"), "wb") as w:
 src = json.load(open(os.path.join(scenes, "Untitled.json"), encoding="utf-8"))
 src["name"] = "vfx-test"
 src["transitions"] = [{"name": n, "id": i, "settings": {}} for n, i in [
-    ("Cube 3D", "myobs_cube_transition"), ("Flip 3D", "myobs_flip_transition"), ("Zoom 3D", "myobs_zoom_transition")]]
+    ("Cube 3D", "myobs_cube_transition"), ("Flip 3D", "myobs_flip_transition"), ("Zoom 3D", "myobs_zoom_transition"),
+    ("Move", "myobs_move_transition"), ("Page Curl", "myobs_pagecurl_transition"),
+    ("Shatter", "myobs_shatter_transition")]]
 src["modules"]["scripts-tool"] = [{"path": os.path.join(root, "myobs", "scripts", "vfx_test.lua").replace("\\", "/"),
                                    "settings": {}}]
 json.dump(src, open(os.path.join(scenes, "vfx-test.json"), "w", encoding="utf-8"), indent=4)

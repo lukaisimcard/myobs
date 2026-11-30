@@ -1,0 +1,121 @@
+/*
+ * myobs page curl transition. Page A wraps around a cylinder whose axis is the line
+ * dot(p, curl_dir) = curl_pos (pixel space) and folds back flat on top of itself,
+ * revealing B underneath. Textures are premultiplied.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d tex_a;
+uniform texture2d tex_b;
+uniform float2 size;
+uniform float2 curl_dir;
+uniform float curl_pos;
+uniform float radius;
+uniform float4 back_color;
+uniform float back_amount;
+uniform float shadow;
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+/* 1 inside the page, fading to 0 over one pixel at the edges */
+float page_mask(float2 p)
+{
+	float2 m = saturate(p + 0.5) * saturate(size - p + 0.5);
+	return m.x * m.y;
+}
+
+/* the page is opaque: transparent parts of the scene count as black paper */
+float4 front(float2 p)
+{
+	float4 c = tex_a.Sample(def_sampler, p / size);
+	return float4(c.rgb, 1.0);
+}
+
+float4 back(float2 p)
+{
+	float4 c = tex_a.Sample(def_sampler, p / size);
+	return float4(lerp(c.rgb, back_color.rgb, back_amount), 1.0);
+}
+
+float4 over(float4 top, float4 bottom)
+{
+	return top + bottom * (1.0 - top.a);
+}
+
+float4 PSCurl(VertData v_in) : TARGET
+{
+	float2 p = v_in.uv * size;
+	float d = dot(p, curl_dir);
+	float x = d - curl_pos;
+
+	/* B, darkened by the shadow of the curl */
+	float4 res = tex_b.Sample(def_sampler, v_in.uv);
+	if (x > 0.0) {
+		float sh = 1.0 - saturate((x - radius) / (radius * 1.5 + 1.0));
+		res.rgb *= 1.0 - shadow * 0.6 * sh;
+	}
+
+	/* bottom layer: flat A, or the front of A on the lower half of the cylinder */
+	if (x <= 0.0) {
+		res = over(front(p), res);
+	} else if (x < radius) {
+		float th = asin(x / radius);
+		float s = curl_pos + radius * th;
+		float2 src = p + (s - d) * curl_dir;
+		float4 c = front(src) * page_mask(src);
+		c.rgb *= 1.0 - 0.35 * (1.0 - cos(th));
+		res = over(c, res);
+	}
+
+	/* top layer: the back of A, on the upper half of the cylinder or folded flat */
+	if (x < radius) {
+		float s;
+		float lit;
+		if (x >= 0.0) {
+			float th = 3.14159265 - asin(x / radius);
+			s = curl_pos + radius * th;
+			lit = 0.7 + 0.3 * -cos(th);
+		} else {
+			s = curl_pos + radius * 3.14159265 - x;
+			lit = 1.0;
+		}
+		float2 src = p + (s - d) * curl_dir;
+		float m = page_mask(src);
+		if (m > 0.0) {
+			float4 c = back(src) * m;
+			c.rgb *= lit;
+			res = over(c, res);
+		} else if (x < 0.0) {
+			/* soft shadow of the folded flap on the page below */
+			float2 edge = p + (curl_pos + radius * 3.14159265 - x + 6.0 - d) * curl_dir;
+			res.rgb *= 1.0 - shadow * 0.25 * page_mask(edge);
+		}
+	}
+	return res;
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSCurl(v_in);
+	}
+}

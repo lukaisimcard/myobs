@@ -19,6 +19,9 @@ extern struct obs_source_info myobs_cube_transition;
 extern struct obs_source_info myobs_flip_transition;
 extern struct obs_source_info myobs_zoom_transition;
 extern struct obs_source_info myobs_audio_visualizer;
+extern struct obs_source_info myobs_move_transition;
+extern struct obs_source_info myobs_pagecurl_transition;
+extern struct obs_source_info myobs_shatter_transition;
 
 bool obs_module_load(void)
 {
@@ -33,5 +36,8 @@ bool obs_module_load(void)
 	obs_register_source(&myobs_flip_transition);
 	obs_register_source(&myobs_zoom_transition);
 	obs_register_source(&myobs_audio_visualizer);
+	obs_register_source(&myobs_move_transition);
+	obs_register_source(&myobs_pagecurl_transition);
+	obs_register_source(&myobs_shatter_transition);
 	return true;
 }

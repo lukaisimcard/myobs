@@ -1,0 +1,52 @@
+/*
+ * myobs shatter transition: textured triangles with a per-vertex shade (rgb) and
+ * opacity (alpha). Texture is premultiplied.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertIn {
+	float4 pos   : POSITION;
+	float4 color : COLOR;
+	float2 uv    : TEXCOORD0;
+};
+
+struct VertOut {
+	float4 pos   : POSITION;
+	float4 color : COLOR;
+	float2 uv    : TEXCOORD0;
+};
+
+VertOut VSDefault(VertIn v_in)
+{
+	VertOut v;
+	v.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	v.color = v_in.color;
+	v.uv = v_in.uv;
+	return v;
+}
+
+float4 PSDraw(VertOut v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv);
+	/* shards are opaque glass: transparent parts of the scene count as black */
+	c.a = 1.0;
+	c.rgb *= v_in.color.rgb;
+	return c * v_in.color.a;
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSDraw(v_in);
+	}
+}

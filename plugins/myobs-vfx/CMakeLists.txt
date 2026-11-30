@@ -15,6 +15,8 @@ target_sources(
     shake-filter.c
     shader-filter.c
     transitions3d.c
+    move-transition.c
+    transitions-fx.c
     audio-visualizer.c
 )
 
