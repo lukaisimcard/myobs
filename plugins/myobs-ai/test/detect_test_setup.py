@@ -11,6 +11,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--device", type=int, default=0, help="0 = GPU (DirectML), 1 = CPU")
 ap.add_argument("--model", type=int, default=1, help="0 small, 1 medium, 2 large, 3 faces, 4 custom")
 ap.add_argument("--faces", action="store_true")
+ap.add_argument("--masks", action="store_true", help="3x2 grid: every mask mode")
 ap.add_argument("--settings", default="{}", help="extra settings for every filter, JSON")
 ap.add_argument("--solo", type=int, default=0, help="show only quadrant N (1-4) full canvas")
 ap.add_argument("--zoom", default="", help="with --solo: crop x,y,w,h in source pixels, scaled to fill")
@@ -74,6 +75,19 @@ if a.faces:
         ("faces_pixelate", person, det({"model": 3, "mask_mode": 2, "mask_shape": 2, "pixel_size": 28,
                                         "show_boxes": False, "show_labels": False}), 960, 270),
     ]
+elif a.masks:
+    street, dogs = os.path.join(media, "street.png"), os.path.join(media, "dogs.png")
+    people, dogcls = classes([0]), classes([16])
+    off = {"show_boxes": False, "show_labels": False}
+    quads = [
+        ("m_pixelate", dogs, det(dict(dogcls, mask_mode=2, pixel_size=24, **off)), 0, 0),
+        ("m_solid", dogs, det(dict(dogcls, mask_mode=3, mask_shape=2, mask_color=0xFF0000FF, **off)), 640, 0),
+        ("m_transparent", dogs, det(dict(dogcls, mask_mode=4, **off)), 1280, 0),
+        ("m_invert_blur", dogs, det(dict(dogcls, mask_mode=1, blur=80, mask_invert=True, **off)), 0, 360),
+        ("m_binary", street, det(dict(people, mask_mode=6, precise=True, **off)), 640, 360),
+        ("m_precise_solid", street, det(dict(people, mask_mode=3, precise=True, mask_color=0xFF00FF00, **off)),
+         1280, 360),
+    ]
 else:
     people = classes([0])
     q1 = dict(classes([0, 1, 2, 3, 5, 7]), label_id=True, show_count=True, count_pos=1, show_trails=True,
@@ -104,8 +118,12 @@ for n, (name, path, filters, x, y) in enumerate(quads):
                        "crop_bottom": 1080 - zy - zh, "scale": {"x": k, "y": k}})
         items.append(it)
     else:
-        items.append(item(n + 1, name, s["uuid"], x, y, 0.5))
+        items.append(item(n + 1, name, s["uuid"], x, y, 1.0 / 3.0 if a.masks else 0.5))
 
+if a.masks:  # checkerboard-ish backdrop so the transparent mode shows through
+    bg = src("backdrop", "color_source_v3", {"color": 0xFFFF00FF, "width": 1920, "height": 1080})
+    sources.insert(0, bg)
+    items.insert(0, item(0, "backdrop", bg["uuid"], 0, 0, 1.0))
 scene = src("Detect", "scene", {"id_counter": len(items), "custom_size": False, "items": items})
 coll = {"name": "detect-test", "sources": [scene] + sources, "groups": [], "scene_order": [{"name": "Detect"}],
         "current_scene": "Detect", "current_program_scene": "Detect", "transitions": [], "modules": {}}
