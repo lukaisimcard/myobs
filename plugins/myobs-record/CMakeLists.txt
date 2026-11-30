@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.28...3.30)
 add_library(myobs-record MODULE)
 add_library(OBS::myobs-record ALIAS myobs-record)
 
-target_sources(myobs-record PRIVATE myobs-record.c source-record.c)
+target_sources(myobs-record PRIVATE lower-third.c myobs-record.c source-record.c)
 
 target_link_libraries(
   myobs-record
