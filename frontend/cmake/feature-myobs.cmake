@@ -5,6 +5,7 @@ target_sources(
     myobs/Myobs.hpp
     myobs/MyobsAudioReconnect.cpp
     myobs/MyobsBackup.cpp
+    myobs/MyobsChapters.cpp
     myobs/MyobsCommandPalette.cpp
     myobs/MyobsEncoders.cpp
     myobs/MyobsHealthDock.cpp
@@ -12,4 +13,5 @@ target_sources(
     myobs/MyobsMasterMeter.cpp
     myobs/MyobsQuickStart.cpp
     myobs/MyobsSettingsSearch.cpp
+    myobs/MyobsTemplates.cpp
 )

@@ -28,6 +28,8 @@ public:
 		return m->GetSceneCollectionByName(name).has_value();
 	}
 	static bool HasProfile(OBSBasic *m, const std::string &name) { return m->GetProfileByName(name).has_value(); }
+	static bool NewSceneCollection(OBSBasic *m, const QString &name) { return m->CreateNewSceneCollection(name); }
+	static void ResetOutputs(OBSBasic *m) { m->ResetOutputs(); }
 };
 
 namespace myobs {
@@ -63,5 +65,8 @@ void ApplyLayout(OBSBasic *main, const QString &preset);
 void InitMasterMeter(OBSBasic *main);
 QString MasterMeterSummary(OBSBasic *main);
 void InitSettingsSearch(OBSBasic *main);
+void InitTemplates(OBSBasic *main);
+void ShowTemplateGallery(OBSBasic *main);
+void InitChapters(OBSBasic *main);
 
 } // namespace myobs

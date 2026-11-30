@@ -1,6 +1,8 @@
 /* myobs: entry points and shared helpers for the myobs frontend features. */
 #include "Myobs.hpp"
 
+#include <obs-frontend-api.h>
+
 #include <utility/platform.hpp>
 
 #include <util/text-lookup.h>
@@ -8,6 +10,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QDialog>
+#include <QFile>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -160,6 +163,8 @@ void MyobsInit(OBSBasic *main)
 	InitLayouts(main);
 	InitMasterMeter(main);
 	InitSettingsSearch(main);
+	InitTemplates(main);
+	InitChapters(main);
 	MyobsUiTest(main);
 }
 
@@ -333,6 +338,77 @@ void MyobsUiTest(OBSBasic *main)
 				});
 			});
 			t += 2500;
+		} else if (name == "template") {
+			/* template:<Id>[:<collection name>] creates a collection from the gallery, then switches back */
+			QString id = arg.section(':', 0, 0), coll = arg.section(':', 1);
+			if (coll.isEmpty())
+				coll = "uitest-" + id;
+			at(0, [main]() { ShowTemplateGallery(main); });
+			at(600, [shot, id, coll]() {
+				QWidget *d = FindTop("myobsTemplates");
+				auto *list = d ? d->findChild<QListWidget *>() : nullptr;
+				for (int i = 0; list && i < list->count(); i++)
+					if (list->item(i)->data(Qt::UserRole).toString() == id)
+						list->setCurrentRow(i);
+				if (auto *e = d ? d->findChild<QLineEdit *>("myobsTemplateName") : nullptr)
+					e->setText(coll);
+				shot(d, "template_gallery_" + id);
+				if (auto *b = d ? d->findChild<QPushButton *>("myobsTemplateCreate") : nullptr)
+					b->click();
+			});
+			at(3500, [main, shot, id]() {
+				char **names = obs_frontend_get_scene_names();
+				QStringList list;
+				for (char **n = names; n && *n; n++)
+					list << *n;
+				bfree(names);
+				OBSSourceAutoRelease cur = obs_frontend_get_current_scene();
+				blog(LOG_INFO, "[myobs] uitest template %s: scenes [%s], current '%s'", id.toUtf8().constData(),
+				     list.join(", ").toUtf8().constData(), cur ? obs_source_get_name(cur) : "");
+				shot(main, "template_" + id);
+				obs_frontend_take_screenshot(); /* program output, saved next to recordings */
+			});
+			t += 3000;
+		} else if (name == "chapters") {
+			/* records ~6 s in Hybrid MP4 while switching through the scenes, then deletes the file */
+			auto orig = make_shared<QString>();
+			at(0, [main, orig]() {
+				config_t *cfg = obs_frontend_get_profile_config();
+				const char *sec = strcmp(config_get_string(cfg, "Output", "Mode"), "Advanced") == 0
+							  ? "AdvOut"
+							  : "SimpleOutput";
+				*orig = config_get_string(cfg, sec, "RecFormat2");
+				if (*orig != "hybrid_mp4") {
+					config_set_string(cfg, sec, "RecFormat2", "hybrid_mp4");
+					MyobsBridge::ResetOutputs(main);
+				}
+				obs_frontend_recording_start();
+			});
+			for (int i = 1; i <= 3; i++)
+				at(1500 * i, [i]() {
+					obs_frontend_source_list scenes = {};
+					obs_frontend_get_scenes(&scenes);
+					if (scenes.sources.num)
+						obs_frontend_set_current_scene(scenes.sources.array[i % scenes.sources.num]);
+					obs_frontend_source_list_free(&scenes);
+				});
+			at(6000, []() { obs_frontend_recording_stop(); });
+			at(8000, [main, orig]() {
+				char *file = obs_frontend_get_last_recording();
+				blog(LOG_INFO, "[myobs] uitest chapters: recorded %s", file ? file : "(nothing)");
+				if (file && qEnvironmentVariable("MYOBS_UITEST_KEEP").isEmpty())
+					QFile::remove(QString::fromUtf8(file));
+				bfree(file);
+				config_t *cfg = obs_frontend_get_profile_config();
+				const char *sec = strcmp(config_get_string(cfg, "Output", "Mode"), "Advanced") == 0
+							  ? "AdvOut"
+							  : "SimpleOutput";
+				if (*orig != "hybrid_mp4") {
+					config_set_string(cfg, sec, "RecFormat2", orig->toUtf8().constData());
+					MyobsBridge::ResetOutputs(main);
+				}
+			});
+			t += 7500;
 		} else if (name == "tone") {
 			/* plays MYOBS_UITEST_TONE (a wav file) on output channel 7 for 8 s, logs the master meter */
 			at(0, []() {
