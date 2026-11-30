@@ -795,6 +795,39 @@ static void runTest(const std::string &dir)
 		ed->commit("Test scene");
 		ed->setSelection({*cube}, *cube);
 		blog(LOG_INFO, "[myobs-3d] test: scene has %zu nodes", ed->cache.size());
+		{
+			struct m3d_view v = vp->currentView();
+			const struct matrix4 &m = v.view, &p = v.proj;
+			blog(LOG_INFO,
+			     "[myobs-3d] test: nav target %.2f %.2f %.2f dist %.2f yaw %.1f pitch %.1f fov %.1f eye %.2f %.2f %.2f",
+			     vp->nav.target.x, vp->nav.target.y, vp->nav.target.z, vp->nav.distance, vp->nav.yaw,
+			     vp->nav.pitch, vp->nav.fov, v.eye.x, v.eye.y, v.eye.z);
+			blog(LOG_INFO, "[myobs-3d] test: view x %.3f %.3f %.3f %.3f y %.3f %.3f %.3f %.3f z %.3f %.3f %.3f %.3f t %.3f %.3f %.3f %.3f",
+			     m.x.x, m.x.y, m.x.z, m.x.w, m.y.x, m.y.y, m.y.z, m.y.w, m.z.x, m.z.y, m.z.z, m.z.w, m.t.x, m.t.y,
+			     m.t.z, m.t.w);
+			blog(LOG_INFO, "[myobs-3d] test: proj x %.3f %.3f %.3f %.3f y %.3f %.3f %.3f %.3f z %.3f %.3f %.3f %.3f t %.3f %.3f %.3f %.3f",
+			     p.x.x, p.x.y, p.x.z, p.x.w, p.y.x, p.y.y, p.y.z, p.y.w, p.z.x, p.z.y, p.z.z, p.z.w, p.t.x, p.t.y,
+			     p.t.z, p.t.w);
+			float px, py;
+			{
+				struct vec3 e;
+				m3d_nav_eye(&vp->nav, &e);
+				struct m3d_transform t;
+				m3d_nav_to_transform(&vp->nav, &t);
+				struct matrix4 w;
+				m3d_transform_to_matrix(&w, &t);
+				blog(LOG_INFO,
+				     "[myobs-3d] test: nav_eye %.2f %.2f %.2f rot %.3f %.3f %.3f %.3f world x %.3f %.3f %.3f y %.3f %.3f %.3f z %.3f %.3f %.3f t %.2f %.2f %.2f",
+				     e.x, e.y, e.z, t.rot.x, t.rot.y, t.rot.z, t.rot.w, w.x.x, w.x.y, w.x.z, w.y.x, w.y.y, w.y.z,
+				     w.z.x, w.z.y, w.z.z, w.t.x, w.t.y, w.t.z);
+			}
+			bool ok = vp->project(V3(0, 0, 0), px, py);
+			bool ok2 = false;
+			float qx = 0, qy = 0;
+			ok2 = vp->project(V3(0, 1, 0), qx, qy);
+			blog(LOG_INFO, "[myobs-3d] test: origin -> %d %.1f %.1f, +Y1 -> %d %.1f %.1f (vp %dx%d)", ok, px, py, ok2, qx,
+			     qy, vp->width(), vp->height());
+		}
 	});
 	steps->push_back([=]() { grabWindow(pw, dir + "/studio-1-scene.png"); });
 	steps->push_back([=]() {
