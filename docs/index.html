@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myobs: OBS Studio, with more built in</title>
+<meta name="description" content="myobs is a free, open source fork of OBS Studio with 3D, VFX, AI, virtual lights, a theme editor, Game Mode and a health dock built in.">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="img/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="#top"><img src="img/logo.svg" alt="" width="28" height="28"><span>myobs</span></a>
+    <nav class="links">
+      <a href="#features">Features</a>
+      <a href="#new">New</a>
+      <a href="#improved">Improved</a>
+      <a href="#performance">Performance</a>
+      <a class="btn btn-sm" data-gh="releases/latest" href="#download">Download</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+<section class="hero">
+  <div class="wrap hero-in">
+    <img class="hero-logo" src="img/logo.svg" alt="myobs logo" width="88" height="88">
+    <h1>OBS Studio,<br>with more built in.</h1>
+    <p class="lead">myobs is a free, open source fork of OBS Studio. 3D, VFX, AI, lights and smarter tools, ready on first launch. No plugin hunting.</p>
+    <div class="cta" id="download">
+      <a class="btn" data-gh="releases/latest" href="#download">Download for Windows</a>
+      <a class="btn btn-ghost" data-gh="" href="#">View on GitHub</a>
+    </div>
+    <p class="fine">Windows 10/11 &middot; x64 &middot; GPL-2.0 &middot; Portable, runs beside your OBS install</p>
+    <figure class="window hero-shot">
+      <div class="window-bar"><i></i><i></i><i></i><span>myobs</span></div>
+      <div class="shot ar-16x9"><img src="img/hero-main.png" alt="myobs main window" loading="eager"></div>
+    </figure>
+  </div>
+</section>
+
+<section class="section" id="features">
+  <div class="wrap">
+    <p class="eyebrow">Features</p>
+    <h2>Everything a creator reaches for.</h2>
+    <div class="grid">
+      <article class="card">
+        <div class="shot ar-16x10"><img src="img/studio-3d.png" alt="3D studio" loading="lazy"></div>
+        <h3>3D studio</h3>
+        <p>Put sources on 3D shapes with camera, lighting and reflection floor. Depth 2.5D, hologram, tunnel and shatter transitions.</p>
+      </article>
+      <article class="card">
+        <div class="shot ar-16x10"><img src="img/vfx-3d.png" alt="VFX and 3D effects" loading="lazy"></div>
+        <h3>VFX that react to audio</h3>
+        <p>Glitch, VHS/CRT, bloom, shake, 3D transform and 23 shader presets. Hit on every beat of your music or mic.</p>
+      </article>
+      <article class="card">
+        <div class="shot ar-16x10"><img src="img/lights.png" alt="Virtual key lights" loading="lazy"></div>
+        <h3>Virtual key lights</h3>
+        <p>Up to 4 lights per source: spot, soft box, ring, rim. Kelvin, gradients, motion paths, 3D shading, 15 presets.</p>
+      </article>
+      <article class="card">
+        <div class="shot ar-16x10"><img src="img/theme-editor.png" alt="Theme Editor" loading="lazy"></div>
+        <h3>Theme Editor</h3>
+        <p>Every theme variable with live preview. Accent, darkness, roundness, density. Share themes as .myobstheme files.</p>
+      </article>
+      <article class="card">
+        <div class="shot ar-16x10"><img src="img/game-mode.png" alt="Game Mode" loading="lazy"></div>
+        <h3>Game Mode</h3>
+        <p>Lighter on your GPU while you play. Turns on for fullscreen and known games, or with Ctrl+Shift+G.</p>
+      </article>
+      <article class="card">
+        <div class="shot ar-16x10"><img src="img/filters.png" alt="Filter categories" loading="lazy"></div>
+        <h3>Filters, organised</h3>
+        <p>Add Filter with search, recently used and categories. Webcam Enhance, Looks and LUTs, Green Screen Pro, Upscale.</p>
+      </article>
+      <article class="card card-wide">
+        <div class="shot ar-21x9"><img src="img/health.png" alt="Health dock" loading="lazy"></div>
+        <h3>Health dock</h3>
+        <p>CPU, rendering, encoding, network and disk in plain words, with one-click fixes: hardware encoder, faster preset, lower bitrate live.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="section alt" id="new">
+  <div class="wrap">
+    <p class="eyebrow">New vs OBS</p>
+    <h2>Not in OBS Studio. Built into myobs.</h2>
+    <ul class="list">
+      <li><b>AI Background</b><span>Blur, remove or replace on any GPU (DirectML). 4.5 ms on an RTX 3060 Ti.</span></li>
+      <li><b>AI Detect &amp; Face Framing</b><span>80 object classes, tracking, zones with triggers, auto framing follow cam.</span></li>
+      <li><b>AI Noise Removal &amp; Upscale</b><span>DeepFilterNet 3 noise removal, Real-ESRGAN upscale, low-light enhance.</span></li>
+      <li><b>Live Captions</b><span>Offline whisper.cpp. Translate, .srt next to recordings, stream captions.</span></li>
+      <li><b>Vertical canvas</b><span>Second 1080x1920 canvas with its own scenes, recording and stream.</span></li>
+      <li><b>Multistream</b><span>Extra RTMP outputs that share the main encoder.</span></li>
+      <li><b>NTSC / VHS (ntsc-rs)</b><span>The real ntsc-rs engine live on any source, all 60 settings.</span></li>
+      <li><b>Command palette</b><span>Ctrl+K finds any scene, source, menu item or settings page.</span></li>
+      <li><b>Chat, Clips &amp; Lower Thirds</b><span>Twitch chat dock and source, Clip it! button, lower thirds dock.</span></li>
+      <li><b>Downstream Keyer &amp; Auto Switcher</b><span>Overlays over every scene, rule based scene switching.</span></li>
+      <li><b>Master meter</b><span>L/R peak plus momentary, short-term and integrated LUFS.</span></li>
+      <li><b>Auto backup</b><span>Every scene collection and profile change kept, one-click restore.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="section" id="improved">
+  <div class="wrap">
+    <p class="eyebrow">Improved</p>
+    <h2>The OBS you know, smoother.</h2>
+    <ul class="list">
+      <li><b>Quick Start</b><span>Replaces the wizard. Picks your hardware encoder and builds a working scene.</span></li>
+      <li><b>Settings search</b><span>Ctrl+F filters settings pages and highlights matches.</span></li>
+      <li><b>Audio auto-reconnect</b><span>Mics and speakers rebound by name when Windows changes their id.</span></li>
+      <li><b>Capture doctor</b><span>Warns when a game, window or display capture stays black, and says why.</span></li>
+      <li><b>Source Clone, Move, Replay</b><span>Better takes on popular plugins: clone, animate, instant replay, freeze.</span></li>
+      <li><b>Layout presets &amp; Scene templates</b><span>Streamer, Recorder, Podcast, Minimal. Start from a ready scene.</span></li>
+      <li><b>Chapter markers</b><span>Recordings get a chapter named after the scene on every switch.</span></li>
+      <li><b>New themes</b><span>Black and Aero Dark themes, with an editor for your own.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="perf" id="performance">
+  <div class="wrap perf-in">
+    <div><b>0.06&ndash;0.86 ms</b><span>3D effects at 1080p</span></div>
+    <div><b>4.5 ms</b><span>AI background, RTX 3060 Ti</span></div>
+    <div><b>0.12&ndash;0.41 ms</b><span>Virtual key lights at 1080p</span></div>
+    <div><b>2x faster</b><span>ntsc-rs pass, exact same output</span></div>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <div class="brand"><img src="img/logo.svg" alt="" width="22" height="22"><span>myobs</span></div>
+    <p>Free software under the <a href="https://www.gnu.org/licenses/old-licenses/gpl-2.0.html">GNU GPL v2.0</a> or later.
+      Based on <a href="https://obsproject.com/">OBS Studio</a> by the OBS Project and its contributors.
+      Not affiliated with or endorsed by the OBS Project.</p>
+  </div>
+</footer>
+
+<div class="lightbox" id="lightbox" hidden><img alt=""></div>
+<script src="site.js"></script>
+</body>
+</html>
