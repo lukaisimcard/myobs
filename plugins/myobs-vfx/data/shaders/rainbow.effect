@@ -1,0 +1,55 @@
+// myobs custom shader example: a full .effect file (rainbow hue shift + tint).
+//   param1 = hue shift speed, param2 = amount, user_color = tint
+// Full effects declare their own uniforms and must have a "Draw" technique.
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float elapsed_time;
+uniform float2 uv_size;
+uniform float param1;
+uniform float param2;
+uniform float4 user_color;
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float3 hue_rotate(float3 c, float a)
+{
+	float3 k = float3(0.57735, 0.57735, 0.57735);
+	float ca = cos(a);
+	return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca);
+}
+
+float4 PSDraw(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv);
+	float angle = elapsed_time * param1 * 4.0 + v_in.uv.x * 6.2831853 * param2;
+	float3 rgb = lerp(c.rgb, hue_rotate(c.rgb, angle), param2);
+	rgb *= user_color.rgb;
+	return float4(min(rgb, c.a), c.a);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSDraw(v_in);
+	}
+}

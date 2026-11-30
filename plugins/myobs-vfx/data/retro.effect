@@ -1,0 +1,226 @@
+/*
+ * myobs retro / glitch shaders
+ *
+ *   Glitch:   animated RGB split, horizontal block displacement, line noise
+ *   VHS:      CRT curvature, scanlines, chromatic aberration, tracking jitter,
+ *             noise, color bleed and vignette
+ *   Pixelate: mosaic blocks
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+uniform float2 dim;        /* source size in pixels */
+uniform float time;        /* seconds */
+uniform float seed;
+
+/* glitch */
+uniform float strength;    /* 0..1 */
+uniform float rgb_split;   /* pixels */
+uniform float block_size;  /* pixels (height of displaced bands) */
+uniform float frequency;   /* 0..1, how often bursts happen */
+uniform float speed;       /* bursts per second */
+
+/* vhs */
+uniform float curvature;
+uniform float scanlines;
+uniform float aberration;  /* pixels */
+uniform float noise;
+uniform float vignette;
+uniform float jitter;
+uniform float bleed;
+
+/* pixelate */
+uniform float pixel_size;
+uniform float gap;
+
+sampler_state clamp_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+sampler_state point_sampler {
+	Filter   = Point;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float hash11(float p)
+{
+	return frac(sin(p * 127.1 + seed * 13.7) * 43758.5453);
+}
+
+float hash21(float2 p)
+{
+	return frac(sin(dot(p, float2(12.9898, 78.233)) + seed * 7.13) * 43758.5453);
+}
+
+float4 tex(float2 uv)
+{
+	return image.Sample(clamp_sampler, uv);
+}
+
+/* ---------------------------------------------------------------- */
+/* Glitch                                                           */
+
+float4 PSGlitch(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float step_t = floor(time * speed);
+	float burst_r = hash11(step_t);
+	/* burst is 1 during a glitch burst, with a smaller constant background glitch */
+	float burst = (burst_r < frequency) ? 1.0 : 0.15;
+	float s = strength * burst;
+
+	/* horizontal bands that jump sideways */
+	float band = floor(uv.y * dim.y / max(block_size, 1.0));
+	float r1 = hash21(float2(band, step_t));
+	float r2 = hash21(float2(band * 1.7 + 3.1, step_t + 11.0));
+	float shift = 0.0;
+	if (r1 < 0.35 * s + 0.02 * strength)
+		shift = (r2 - 0.5) * 0.25 * s;
+
+	/* small blocks inside bands */
+	float2 blk = floor(uv * dim / max(block_size * 2.0, 1.0));
+	float r3 = hash21(blk + step_t * 3.3);
+	if (r3 < 0.08 * s)
+		shift += (hash21(blk * 2.1 + step_t) - 0.5) * 0.1;
+
+	uv.x += shift;
+
+	/* thin noisy lines */
+	float line_r = hash21(float2(floor(uv.y * dim.y * 0.5), floor(time * 30.0)));
+	float line_noise = (line_r > 1.0 - 0.02 * s) ? 1.0 : 0.0;
+
+	float2 off = float2(rgb_split * (0.3 + s) / dim.x, 0.0);
+	float4 c = tex(uv);
+	float r = tex(uv + off).r;
+	float b = tex(uv - off).b;
+	float a = max(c.a, max(tex(uv + off).a, tex(uv - off).a));
+
+	float3 rgb = float3(r, c.g, b);
+	rgb = lerp(rgb, float3(1.0, 1.0, 1.0) - rgb, line_noise * 0.6);
+
+	/* color channel swap during strong bursts */
+	if (burst > 0.5 && hash21(float2(step_t, 5.0)) < 0.25 * strength)
+		rgb = rgb.gbr;
+
+	return float4(min(rgb, a), a);
+}
+
+/* ---------------------------------------------------------------- */
+/* VHS / CRT                                                        */
+
+float2 curve(float2 uv)
+{
+	float2 c = uv * 2.0 - 1.0;
+	float2 off = abs(c.yx) * curvature;
+	c = c + c * off * off;
+	return c * 0.5 + 0.5;
+}
+
+float4 PSVHS(VertData v_in) : TARGET
+{
+	float2 uv = curve(v_in.uv);
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+		return float4(0.0, 0.0, 0.0, 1.0);
+
+	/* tracking jitter: slow wave plus a rolling distortion band */
+	float y = uv.y;
+	float wave = sin(y * 40.0 + time * 3.0) * 0.0015;
+	float band_pos = frac(time * 0.15);
+	float band = smoothstep(0.06, 0.0, abs(y - band_pos));
+	float line_rand = hash21(float2(floor(y * dim.y), floor(time * 24.0))) - 0.5;
+	uv.x += jitter * (wave + band * 0.02 * line_rand + line_rand * 0.0015);
+
+	float2 ab = float2(aberration / dim.x, 0.0);
+	float4 c = tex(uv);
+	float r = tex(uv + ab).r;
+	float b = tex(uv - ab).b;
+	float3 rgb = float3(r, c.g, b);
+
+	/* horizontal color bleed */
+	if (bleed > 0.0) {
+		float2 px = float2(1.0 / dim.x, 0.0);
+		float3 smear = (tex(uv - px * 2.0).rgb + tex(uv - px * 4.0).rgb + tex(uv - px * 6.0).rgb) / 3.0;
+		rgb = lerp(rgb, max(rgb, smear), bleed * 0.6);
+	}
+
+	/* scanlines (one dark line every 2 output pixels of the source) */
+	float sl = sin(v_in.uv.y * dim.y * 3.14159265);
+	rgb *= 1.0 - scanlines * (1.0 - sl * sl) * 0.6;
+
+	/* grain */
+	float n = hash21(v_in.uv * dim + frac(time * 7.0) * 100.0) - 0.5;
+	rgb += n * noise * 0.35;
+	rgb += band * noise * 0.15;
+
+	/* vignette */
+	float2 vc = v_in.uv * 2.0 - 1.0;
+	float v = 1.0 - dot(vc, vc) * 0.45 * vignette;
+	rgb *= saturate(v);
+
+	/* input is premultiplied: keep color <= alpha */
+	return float4(min(saturate(rgb), c.a), c.a);
+}
+
+/* ---------------------------------------------------------------- */
+/* Pixelate                                                         */
+
+float4 PSPixelate(VertData v_in) : TARGET
+{
+	float ps = max(pixel_size, 1.0);
+	float2 p = v_in.uv * dim;
+	float2 cell = floor(p / ps);
+	float2 center = (cell + 0.5) * ps / dim;
+	float4 c = image.Sample(point_sampler, center);
+
+	if (gap > 0.0) {
+		float2 f = frac(p / ps);
+		float g = gap * 0.5;
+		if (f.x < g || f.y < g || f.x > 1.0 - g || f.y > 1.0 - g)
+			c *= 0.25;
+	}
+	return c;
+}
+
+technique Glitch
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGlitch(v_in);
+	}
+}
+
+technique VHS
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSVHS(v_in);
+	}
+}
+
+technique Pixelate
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSPixelate(v_in);
+	}
+}

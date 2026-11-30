@@ -3,7 +3,20 @@ cmake_minimum_required(VERSION 3.28...3.30)
 add_library(myobs-vfx MODULE)
 add_library(OBS::myobs-vfx ALIAS myobs-vfx)
 
-target_sources(myobs-vfx PRIVATE myobs-vfx.c)
+target_sources(
+  myobs-vfx
+  PRIVATE
+    myobs-vfx.c
+    vfx-common.c
+    vfx-common.h
+    transform3d-filter.c
+    retro-filters.c
+    bloom-filter.c
+    shake-filter.c
+    shader-filter.c
+    transitions3d.c
+    audio-visualizer.c
+)
 
 target_link_libraries(myobs-vfx PRIVATE OBS::libobs $<$<PLATFORM_ID:Windows>:OBS::w32-pthreads>)
 

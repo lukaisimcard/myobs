@@ -8,8 +8,30 @@ MODULE_EXPORT const char *obs_module_description(void)
 	return "myobs VFX (3D, transitions, visual effects)";
 }
 
+extern struct obs_source_info myobs_transform3d_filter;
+extern struct obs_source_info myobs_glitch_filter;
+extern struct obs_source_info myobs_vhs_filter;
+extern struct obs_source_info myobs_pixelate_filter;
+extern struct obs_source_info myobs_bloom_filter;
+extern struct obs_source_info myobs_shake_filter;
+extern struct obs_source_info myobs_shader_filter;
+extern struct obs_source_info myobs_cube_transition;
+extern struct obs_source_info myobs_flip_transition;
+extern struct obs_source_info myobs_zoom_transition;
+extern struct obs_source_info myobs_audio_visualizer;
+
 bool obs_module_load(void)
 {
-	/* register sources, filters and transitions here */
+	obs_register_source(&myobs_transform3d_filter);
+	obs_register_source(&myobs_glitch_filter);
+	obs_register_source(&myobs_vhs_filter);
+	obs_register_source(&myobs_pixelate_filter);
+	obs_register_source(&myobs_bloom_filter);
+	obs_register_source(&myobs_shake_filter);
+	obs_register_source(&myobs_shader_filter);
+	obs_register_source(&myobs_cube_transition);
+	obs_register_source(&myobs_flip_transition);
+	obs_register_source(&myobs_zoom_transition);
+	obs_register_source(&myobs_audio_visualizer);
 	return true;
 }

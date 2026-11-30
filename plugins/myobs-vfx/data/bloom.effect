@@ -1,0 +1,102 @@
+/*
+ * myobs bloom / glow shaders
+ *
+ *   Bright:  extracts the bright parts (soft threshold) while downsampling
+ *   Blur:    9-tap gaussian using 5 linear fetches, direction set by texel
+ *   Combine: original + bloom * intensity * tint (premultiplied alpha)
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d bloom;
+
+uniform float threshold;
+uniform float knee;
+uniform float2 texel;      /* blur step in uv (direction * spread / size) */
+uniform float2 src_texel;  /* input texel size for the 4-tap downsample */
+uniform float intensity;
+uniform float4 tint;
+uniform float glow_alpha;  /* how much the glow adds alpha around transparent shapes */
+
+sampler_state linear_clamp {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float4 PSBright(VertData v_in) : TARGET
+{
+	/* 4 bilinear taps = 16 texel box, avoids flicker when downsampling */
+	float2 o = src_texel;
+	float4 c = (image.Sample(linear_clamp, v_in.uv + float2(-o.x, -o.y)) +
+		    image.Sample(linear_clamp, v_in.uv + float2( o.x, -o.y)) +
+		    image.Sample(linear_clamp, v_in.uv + float2(-o.x,  o.y)) +
+		    image.Sample(linear_clamp, v_in.uv + float2( o.x,  o.y))) * 0.25;
+
+	float br = max(c.r, max(c.g, c.b));
+	/* soft knee threshold */
+	float soft = clamp(br - threshold + knee, 0.0, 2.0 * knee);
+	soft = soft * soft / (4.0 * knee + 0.00001);
+	float contrib = max(soft, br - threshold) / max(br, 0.00001);
+	return float4(c.rgb * contrib, c.a * saturate(contrib));
+}
+
+float4 PSBlur(VertData v_in) : TARGET
+{
+	/* weights/offsets of a 9-tap gaussian merged into 5 linear samples */
+	float4 c = image.Sample(linear_clamp, v_in.uv) * 0.2270270270;
+	c += image.Sample(linear_clamp, v_in.uv + texel * 1.3846153846) * 0.3162162162;
+	c += image.Sample(linear_clamp, v_in.uv - texel * 1.3846153846) * 0.3162162162;
+	c += image.Sample(linear_clamp, v_in.uv + texel * 3.2307692308) * 0.0702702703;
+	c += image.Sample(linear_clamp, v_in.uv - texel * 3.2307692308) * 0.0702702703;
+	return c;
+}
+
+float4 PSCombine(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(linear_clamp, v_in.uv);
+	float4 b = bloom.Sample(linear_clamp, v_in.uv);
+	float3 glow = b.rgb * tint.rgb * intensity;
+	float a = saturate(max(c.a, max(glow.r, max(glow.g, glow.b)) * glow_alpha));
+	return float4(min(c.rgb + glow, a), a);
+}
+
+technique Bright
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBright(v_in);
+	}
+}
+
+technique Blur
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBlur(v_in);
+	}
+}
+
+technique Combine
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSCombine(v_in);
+	}
+}
