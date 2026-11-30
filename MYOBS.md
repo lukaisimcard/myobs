@@ -156,6 +156,12 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
 - **Clips dock**: Clip it! button/hotkey (starts the replay buffer if off), list with thumbnail and length, play, folder,
   rename, delete to Recycle Bin, optional auto start of the replay buffer.
 - **Compact Stats strip** at the top of the Health dock (FPS, render, lagged, encoder skipped, dropped, bitrate, disk), color coded.
+- **AI Face Framing** (myobs-ai): UltraFace RFB-320 (MIT), about 2.4 ms per detect on GPU; largest face or fit all,
+  face size, headroom, padding, max zoom, smoothing, dead zone, zoom out when lost, lock hotkey.
+- **AI Upscale** (myobs-ai): realesr-general-x4v3 (BSD-3), input cap (default 180p), 1-4x, detail blend;
+  320x180 to 1280x720 in about 28 ms on an RTX 3060 Ti.
+- **AI Noise Removal** (myobs-ai): DeepFilterNet 3 (MIT/Apache) streaming, 1 CPU thread, 3.6 ms per 10 ms, 20 ms
+  latency; noise floor -41 dBFS down to about -75 dBFS in the test.
 - **Control docks** (frontend/myobs): Downstream Keyer (overlay scenes on air over every scene, show/hide hotkeys, fade),
   Scene Notes (rich text per scene), Auto Scene Switcher (rules: window, idle, time, audio level, media end).
 - **More docks and tools** (frontend/myobs): Quick Access (search every source, properties/filters/interact, favourites),

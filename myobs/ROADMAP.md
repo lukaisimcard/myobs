@@ -71,6 +71,7 @@ OBS merges stay easy.
 - Undo history panel.
 - Per-scene audio presets.
 - Built-in chat dock: Twitch anonymous + Chat overlay source **done**; YouTube/Kick not yet (YouTube needs an API key).
+- AI Face Framing, AI Upscale, AI Noise Removal (DeepFilterNet) **done**.
 - Clips dock (replay buffer, thumbnails) **done**. Compact Stats strip in Health dock **done**.
 - Auto chapter markers in recordings when the scene changes. **done**
 - Background auto-update from myobs GitHub releases.
