@@ -22,6 +22,7 @@ extern struct obs_source_info myobs_audio_visualizer;
 extern struct obs_source_info myobs_move_transition;
 extern struct obs_source_info myobs_pagecurl_transition;
 extern struct obs_source_info myobs_shatter_transition;
+extern struct obs_source_info myobs_animate_filter;
 
 bool obs_module_load(void)
 {
@@ -39,5 +40,6 @@ bool obs_module_load(void)
 	obs_register_source(&myobs_move_transition);
 	obs_register_source(&myobs_pagecurl_transition);
 	obs_register_source(&myobs_shatter_transition);
+	obs_register_source(&myobs_animate_filter);
 	return true;
 }

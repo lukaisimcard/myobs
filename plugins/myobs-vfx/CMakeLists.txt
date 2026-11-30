@@ -17,6 +17,7 @@ target_sources(
     transitions3d.c
     move-transition.c
     transitions-fx.c
+    animate-filter.c
     audio-visualizer.c
 )
 

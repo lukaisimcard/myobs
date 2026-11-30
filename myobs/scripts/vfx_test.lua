@@ -109,6 +109,31 @@ local function build_move()
 	obs.obs_source_release(add_image(b, "mv_only_b", cache .. "test_b.png", 60, 600))
 end
 
+local anim_scene
+
+local function build_anim()
+	local img = cache .. "test.png"
+	local a = obs.obs_scene_create("VFX Anim")
+	anim_scene = obs.obs_scene_get_source(a)
+	local specs = {
+		{"an bounce", 100, 100, 0, 1, 200},
+		{"an spin", 1100, 100, 4, 0, 40},
+		{"an coin", 100, 600, 5, 0, 40},
+		{"an custom", 1100, 600, 12, 0, 40},
+	}
+	for _, sp in ipairs(specs) do
+		local s = add_image(a, sp[1], img, sp[2], sp[3])
+		obs.obs_source_release(add_filter(s, "myobs_animate_filter", "Animate", function(d)
+			obs.obs_data_set_int(d, "preset", sp[4])
+			obs.obs_data_set_int(d, "pivot", sp[5])
+			obs.obs_data_set_double(d, "amount", sp[6])
+			obs.obs_data_set_double(d, "duration", 1.7)
+			obs.obs_data_set_string(d, "keyframes", "0: 0 0 1 0 1\n50%: 200 -80 0.6 45 0.5\n1: 0 0 1 0 1")
+		end))
+		obs.obs_source_release(s)
+	end
+end
+
 local function build()
 	local img = cache .. "test.png"
 	local g = obs.obs_scene_create("VFX Grid")
@@ -202,6 +227,7 @@ local function build()
 	obs.obs_source_release(bs)
 
 	build_move()
+	build_anim()
 	obs.obs_frontend_set_current_scene(grid)
 	log("built")
 end
@@ -301,7 +327,18 @@ local function step()
 	elseif tick == 45 or tick == 46 then
 		log("screenshot shatter")
 		obs.obs_frontend_take_screenshot()
-	elseif tick == 49 then
+	elseif tick == 48 then
+		if find_transition("myobs_cube_transition") then
+			obs.obs_frontend_set_transition_duration(300)
+			obs.obs_frontend_set_current_scene(anim_scene)
+		end
+	elseif tick == 50 then
+		log("screenshot anim")
+		obs.obs_frontend_take_screenshot()
+	elseif tick == 51 then
+		log("screenshot anim2")
+		obs.obs_frontend_take_screenshot()
+	elseif tick == 52 then
 		log("done")
 		obs.remove_current_callback()
 	end
