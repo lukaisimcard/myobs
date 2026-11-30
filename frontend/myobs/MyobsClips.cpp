@@ -126,7 +126,11 @@ public:
 
 		list = new QListWidget;
 		list->setObjectName("myobsClipsList");
-		list->setIconSize(QSize(128, 72));
+		list->setIconSize(QSize(112, 63));
+		list->setWordWrap(true);
+		list->setTextElideMode(Qt::ElideMiddle);
+		list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+		list->setUniformItemSizes(true);
 		list->setSpacing(2);
 		list->setContextMenuPolicy(Qt::CustomContextMenu);
 		v->addWidget(list, 1);

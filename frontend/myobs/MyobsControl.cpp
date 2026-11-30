@@ -5,7 +5,8 @@
  * notes:set:<html>, notes:log, quick:search:<text>, quick:fav:<source>, tree:folder:<name>:<scene>...,
  * tree:collapse:<name>, tree:click:<scene>, bshot:program|source:<name>|region:XxYxWxH,
  * lt:new|set:<name>|<title>|show|hide|person:<name>|<title>|showperson:<i>,
- * chat:feed|overlay:on|overlay:off|source, clips:start|stop|clip|rename:<name>|delete|log, stats:log, dock:<objectName>, scene:<name>, record:start|stop, save,
+ * chat:feed|overlay:on|overlay:off|source, clips:start|stop|clip|rename:<name>|delete|log, stats:log,
+ * combo:<file>:<dock>+<dock> (docks side by side with the Program output, one PNG), dock:<objectName>, scene:<name>, record:start|stop, save,
  * wait:<ms>, shot:<name>, log, screenshot (program output, saved as program.png), rmrec. */
 #include "MyobsControl.hpp"
 
@@ -13,10 +14,41 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QPainter>
 #include <QTimer>
 
 using namespace std;
 using namespace myobs;
+
+namespace myobs {
+QImage CaptureImage(obs_source_t *source); /* MyobsScreenshot.cpp */
+}
+
+/* one picture: the given docks (shown docked, real grabs) next to the Program output */
+static void Combo(OBSBasic *main, const QString &out, const QString &name, const QStringList &docks)
+{
+	QImage program = CaptureImage(nullptr);
+	QList<QImage> parts;
+	for (const QString &d : docks)
+		if (auto *w = main->findChild<QDockWidget *>(d))
+			parts << w->grab().toImage();
+	int h = 720, x = 0;
+	QImage prog = program.isNull() ? QImage() : program.scaledToHeight(h, Qt::SmoothTransformation);
+	int w = prog.width();
+	for (const QImage &p : parts)
+		w += p.width() + 8;
+	QImage img(w, h, QImage::Format_RGB32);
+	img.fill(QColor(20, 20, 24));
+	QPainter painter(&img);
+	for (const QImage &p : parts) {
+		painter.drawImage(x, 0, p.height() > h ? p.scaledToHeight(h, Qt::SmoothTransformation) : p);
+		x += p.width() + 8;
+	}
+	painter.drawImage(x, 0, prog);
+	painter.end();
+	bool ok = img.save(out + "/" + name + ".png");
+	blog(LOG_INFO, "[myobs] controltest combo %s: %s", name.toUtf8().constData(), ok ? "saved" : "FAILED");
+}
 
 static void ControlTest(OBSBasic *main)
 {
@@ -79,6 +111,19 @@ static void ControlTest(OBSBasic *main)
 		} else if (name == "wait") {
 			t += arg.toInt();
 			continue;
+		} else if (name == "combo") {
+			/* combo:<file>:<dock>+<dock>... ; the docks are made visible first */
+			QString file = arg.section(':', 0, 0);
+			QStringList docks = arg.section(':', 1).split('+', Qt::SkipEmptyParts);
+			at(0, [main, docks]() {
+				for (const QString &d : docks)
+					if (auto *w = main->findChild<QDockWidget *>(d)) {
+						w->setFloating(true);
+						w->resize(380, 720);
+						w->show();
+					}
+			});
+			at(900, [main, out, file, docks]() { Combo(main, out, file, docks); });
 		} else if (name == "shot") {
 			at(0, [main, shot, arg]() { shot(main, arg); });
 		} else if (name == "screenshot") {

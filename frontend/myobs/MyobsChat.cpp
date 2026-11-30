@@ -128,6 +128,7 @@ class ChatWidget : public QWidget {
 	QByteArray buffer;
 	QString joined;
 	bool wanted = false;
+	QString announced; /* channel the "Reading the chat" line was shown for */
 	QTimer reconnect;
 	int messages = 0;
 
@@ -245,6 +246,7 @@ public:
 
 	void Disconnect()
 	{
+		announced.clear();
 		wanted = false;
 		reconnect.stop();
 		sock->abort();
@@ -284,7 +286,9 @@ public:
 		}
 		if (cmd == "ROOMSTATE" && line.contains("slow=")) { /* the full room state comes once, on join */
 			blog(LOG_INFO, "[myobs] chat: joined #%s", joined.toUtf8().constData());
-			AddSystem(QString(T("Myobs.Chat.Joined")).arg(joined));
+			if (announced != joined) /* not again on reconnects */
+				AddSystem(QString(T("Myobs.Chat.Joined")).arg(joined));
+			announced = joined;
 			return;
 		}
 		if (cmd == "RECONNECT") {
