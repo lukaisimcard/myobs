@@ -92,6 +92,7 @@ add_core_module(myobs-record)
 add_core_module(myobs-ntsc)
 add_core_module(myobs-ai)
 add_core_module(myobs-vertical)
+add_core_module(myobs-captions)
 add_core_module(nv-filters PLATFORMS WINDOWS)
 
 check_obs_browser()
