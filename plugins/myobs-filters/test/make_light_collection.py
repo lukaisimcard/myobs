@@ -20,6 +20,24 @@ CELL_W, CELL_H = 960, 540
 
 # face of the test person is near (67%, 22%)
 SETS = {
+    "anim": [
+        ("Police", "Police"),
+        ("Searchlight", "Searchlight"),
+        ("NeonClub", "NeonClub"),
+        ("Bounce", {"pos_x": 50.0, "pos_y": 40.0, "size": 25.0, "strength": 150.0, "l1_blend": 2,
+                    "l1_color_mode": 3, "l1_stops": 4, "l1_palette": "", "color": 0xFF8000FF,
+                    "l1_color2": 0xFFFF0080, "l1_color3": 0xFFFFC800, "l1_color4": 0xFF80FF00,
+                    "l1_color_speed": 30.0, "l1_path": 5, "l1_path_size": 40.0, "l1_path_speed": 0.4,
+                    "l1_anim": 1, "l1_anim_rate": 1.0, "l1_anim_depth": 50.0}),
+    ],
+    "rim": [
+        ("RimRight", {"l1_type": 5, "pos_x": 90.0, "pos_y": 10.0, "size": 50.0, "strength": 200.0,
+                      "l1_blend": 2, "color": 0xFF60C0FF, "shadow": 30.0}),
+        ("RimLeft", {"l1_type": 5, "pos_x": 40.0, "pos_y": 0.0, "size": 50.0, "strength": 200.0,
+                     "l1_blend": 1, "color": 0xFFFFB060, "shadow": 30.0}),
+        ("Portrait", "Portrait"),
+        ("WarmStudio", "WarmStudio"),
+    ],
     "compat": [
         ("Original", None),
         ("OldDefault", {}),
@@ -89,7 +107,7 @@ def item(src, idx, x, y):
     return it
 
 
-def write(name, cells):
+def write(name, cells, modules=None):
     sources, items = [], []
     for i, (label, s) in enumerate(cells):
         filters = []
@@ -105,7 +123,7 @@ def write(name, cells):
         "name": name, "sources": sources, "groups": [], "scene_order": [{"name": "Scene"}],
         "current_scene": "Scene", "current_program_scene": "Scene", "current_transition": "Fade",
         "transition_duration": 300, "transitions": [], "quick_transitions": [], "saved_projectors": [],
-        "preview_locked": False, "scaling_enabled": False, "modules": {},
+        "preview_locked": False, "scaling_enabled": False, "modules": modules or {},
     }
     path = os.path.join(base.CONFIG, "basic", "scenes", name + ".json")
     with open(path, "w", encoding="utf-8") as fp:
@@ -117,6 +135,9 @@ def main():
     for k, cells in SETS.items():
         for n in range(0, len(cells), 4):
             write("light-%s-%d" % (k, n // 4 + 1), cells[n:n + 4])
+    probe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "light_probe.lua").replace("\\", "/")
+    write("light-props", [("Props", {"pos_x": 60.0})],
+          {"scripts-tool": [{"path": probe, "settings": {}}]})
 
 
 if __name__ == "__main__":
