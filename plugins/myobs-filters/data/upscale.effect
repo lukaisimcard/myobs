@@ -1,7 +1,7 @@
 /*
  * myobs upscale shaders
  *
- * Pass 1 (Nearest / Bilinear / Bicubic / Lanczos) resamples the source to the
+ * Pass 1 (Nearest / Bilinear / Bicubic / Lanczos / Edge) resamples the source to the
  * output size. Bicubic and Lanczos can clamp to the nearest 2x2 input texels
  * (anti-ringing) so edges do not get halos.
  *
@@ -166,6 +166,134 @@ float4 PSLanczos(VertData v_in) : TARGET
 }
 
 /* ---------------------------------------------------------------- */
+/* Edge adaptive (FSR 1 EASU style)                                 */
+/*                                                                  */
+/* 12 taps around the output position. The local gradient of the    */
+/* 2x2 nearest texels gives an edge direction and strength; the     */
+/* Lanczos-2 like kernel is rotated along the edge and stretched,   */
+/* so diagonals stay clean instead of getting stair steps.          */
+
+float easu_luma(float4 c)
+{
+	return c.b * 0.5 + (c.r * 0.5 + c.g);
+}
+
+void easu_set(inout float2 dir, inout float len, float w,
+	      float lA, float lB, float lC, float lD, float lE)
+{
+	/* lA up, lB left, lC centre, lD right, lE down */
+	float dc = lD - lC;
+	float cb = lC - lB;
+	float len_x = max(abs(dc), abs(cb));
+	len_x = 1.0 / max(len_x, 0.00001);
+	float dir_x = lD - lB;
+	dir.x += dir_x * w;
+	len_x = saturate(abs(dir_x) * len_x);
+	len_x *= len_x;
+	len += len_x * w;
+
+	float ec = lE - lC;
+	float ca = lC - lA;
+	float len_y = max(abs(ec), abs(ca));
+	len_y = 1.0 / max(len_y, 0.00001);
+	float dir_y = lE - lA;
+	dir.y += dir_y * w;
+	len_y = saturate(abs(dir_y) * len_y);
+	len_y *= len_y;
+	len += len_y * w;
+}
+
+void easu_tap(inout float4 acc, inout float acc_w, float2 off, float2 dir,
+	      float2 len2, float lob, float clp, float4 c)
+{
+	float2 v;
+	v.x = off.x * dir.x + off.y * dir.y;
+	v.y = off.x * -dir.y + off.y * dir.x;
+	v *= len2;
+	float d2 = min(v.x * v.x + v.y * v.y, clp);
+	float wb = 0.4 * d2 - 1.0;
+	float wa = lob * d2 - 1.0;
+	wb *= wb;
+	wa *= wa;
+	wb = 1.5625 * wb - 0.5625;
+	float w = wb * wa;
+	acc += c * w;
+	acc_w += w;
+}
+
+float4 PSEdge(VertData v_in) : TARGET
+{
+	float2 pp = v_in.uv * base_dimension - 0.5;
+	float2 fp = floor(pp);
+	pp -= fp;
+
+	/*    b c
+	 *  e f g h
+	 *  i j k l
+	 *    n o     */
+	float4 b = texel_at(fp + float2( 0.0, -1.0));
+	float4 c = texel_at(fp + float2( 1.0, -1.0));
+	float4 e = texel_at(fp + float2(-1.0,  0.0));
+	float4 f = texel_at(fp + float2( 0.0,  0.0));
+	float4 g = texel_at(fp + float2( 1.0,  0.0));
+	float4 h = texel_at(fp + float2( 2.0,  0.0));
+	float4 i = texel_at(fp + float2(-1.0,  1.0));
+	float4 j = texel_at(fp + float2( 0.0,  1.0));
+	float4 k = texel_at(fp + float2( 1.0,  1.0));
+	float4 l = texel_at(fp + float2( 2.0,  1.0));
+	float4 n = texel_at(fp + float2( 0.0,  2.0));
+	float4 o = texel_at(fp + float2( 1.0,  2.0));
+
+	float bL = easu_luma(b), cL = easu_luma(c), eL = easu_luma(e);
+	float fL = easu_luma(f), gL = easu_luma(g), hL = easu_luma(h);
+	float iL = easu_luma(i), jL = easu_luma(j), kL = easu_luma(k);
+	float lL = easu_luma(l), nL = easu_luma(n), oL = easu_luma(o);
+
+	float2 dir = float2(0.0, 0.0);
+	float len = 0.0;
+	easu_set(dir, len, (1.0 - pp.x) * (1.0 - pp.y), bL, eL, fL, gL, jL);
+	easu_set(dir, len, pp.x * (1.0 - pp.y),         cL, fL, gL, hL, kL);
+	easu_set(dir, len, (1.0 - pp.x) * pp.y,         fL, iL, jL, kL, nL);
+	easu_set(dir, len, pp.x * pp.y,                 gL, jL, kL, lL, oL);
+
+	float dir_r = dir.x * dir.x + dir.y * dir.y;
+	bool zero = dir_r < (1.0 / 32768.0);
+	dir_r = zero ? 1.0 : rsqrt(dir_r);
+	dir.x = zero ? 1.0 : dir.x;
+	dir *= dir_r;
+
+	len = len * 0.5;
+	len *= len;
+
+	float stretch = (dir.x * dir.x + dir.y * dir.y) / max(abs(dir.x), abs(dir.y));
+	float2 len2 = float2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);
+	float lob = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * len;
+	float clp = 1.0 / lob;
+
+	float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+	float acc_w = 0.0;
+	easu_tap(acc, acc_w, float2( 0.0, -1.0) - pp, dir, len2, lob, clp, b);
+	easu_tap(acc, acc_w, float2( 1.0, -1.0) - pp, dir, len2, lob, clp, c);
+	easu_tap(acc, acc_w, float2(-1.0,  1.0) - pp, dir, len2, lob, clp, i);
+	easu_tap(acc, acc_w, float2( 0.0,  1.0) - pp, dir, len2, lob, clp, j);
+	easu_tap(acc, acc_w, float2( 0.0,  0.0) - pp, dir, len2, lob, clp, f);
+	easu_tap(acc, acc_w, float2(-1.0,  0.0) - pp, dir, len2, lob, clp, e);
+	easu_tap(acc, acc_w, float2( 1.0,  1.0) - pp, dir, len2, lob, clp, k);
+	easu_tap(acc, acc_w, float2( 2.0,  1.0) - pp, dir, len2, lob, clp, l);
+	easu_tap(acc, acc_w, float2( 2.0,  0.0) - pp, dir, len2, lob, clp, h);
+	easu_tap(acc, acc_w, float2( 1.0,  0.0) - pp, dir, len2, lob, clp, g);
+	easu_tap(acc, acc_w, float2( 1.0,  2.0) - pp, dir, len2, lob, clp, o);
+	easu_tap(acc, acc_w, float2( 0.0,  2.0) - pp, dir, len2, lob, clp, n);
+
+	float4 res = acc / max(acc_w, 0.00001);
+
+	/* deringing against the 2x2 nearest texels */
+	float4 mn = min(min(f, g), min(j, k));
+	float4 mx = max(max(f, g), max(j, k));
+	return lerp(res, clamp(res, mn, mx), anti_ring);
+}
+
+/* ---------------------------------------------------------------- */
 /* Contrast adaptive sharpen                                        */
 
 float4 PSSharpen(VertData v_in) : TARGET
@@ -225,6 +353,15 @@ technique Lanczos
 	{
 		vertex_shader = VSDefault(v_in);
 		pixel_shader  = PSLanczos(v_in);
+	}
+}
+
+technique Edge
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSEdge(v_in);
 	}
 }
 

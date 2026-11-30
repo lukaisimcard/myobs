@@ -1,0 +1,180 @@
+/*
+ * myobs Looks: color grading presets computed in the shader (no LUT files)
+ *
+ * The source is premultiplied alpha; colors are unpremultiplied for grading
+ * and premultiplied again at the end.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+uniform int look;
+uniform float intensity;
+uniform float split_enabled;
+uniform float split_pos;
+uniform float line_width;
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float luma(float3 c)
+{
+	return dot(c, float3(0.2126, 0.7152, 0.0722));
+}
+
+float3 saturation(float3 c, float s)
+{
+	float l = luma(c);
+	return lerp(float3(l, l, l), c, s);
+}
+
+/* smooth S-curve around mid grey, amount 0 = none */
+float3 contrast_curve(float3 c, float amount)
+{
+	float3 x = saturate(c);
+	float3 s = x * x * (3.0 - 2.0 * x);
+	return lerp(x, s, amount);
+}
+
+float3 lift_gamma_gain(float3 c, float3 lift, float3 gamma, float3 gain)
+{
+	c = c * gain + lift * (1.0 - c);
+	return pow(max(c, 0.0), 1.0 / gamma);
+}
+
+/* shadows tinted with sh, highlights with hi (split toning) */
+float3 split_tone(float3 c, float3 sh, float3 hi, float amount)
+{
+	float l = luma(c);
+	float3 tint = lerp(sh, hi, smoothstep(0.0, 1.0, l));
+	/* soft light style blend keeps luminance roughly the same */
+	float3 toned = c + (tint - 0.5) * c * (1.0 - c) * 2.0;
+	return lerp(c, toned, amount);
+}
+
+float3 temperature(float3 c, float t)
+{
+	/* t > 0 warmer, t < 0 cooler */
+	return c * float3(1.0 + 0.10 * t, 1.0 + 0.02 * t, 1.0 - 0.12 * t);
+}
+
+float vignette(float2 uv, float amount)
+{
+	float2 d = uv - 0.5;
+	return 1.0 - amount * smoothstep(0.25, 0.75, dot(d, d) * 2.0);
+}
+
+float3 filmic(float3 c)
+{
+	/* gentle toe and shoulder */
+	float3 x = max(c, 0.0);
+	return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14) * 1.05);
+}
+
+float3 apply_look(float3 c, float2 uv)
+{
+	if (look == 0) {
+		/* Cinematic: teal shadows, warm highlights, soft contrast */
+		c = contrast_curve(c, 0.35);
+		c = split_tone(c, float3(0.30, 0.50, 0.58), float3(0.62, 0.52, 0.40), 0.9);
+		c = saturation(c, 0.9);
+		c = lift_gamma_gain(c, float3(0.01, 0.015, 0.025), float3(1.0, 1.0, 1.0), float3(1.0, 0.98, 0.95));
+		c *= vignette(uv, 0.25);
+	} else if (look == 1) {
+		/* Film: filmic curve, faded blacks, warm, slightly muted */
+		c = filmic(c * 1.15);
+		c = lift_gamma_gain(c, float3(0.05, 0.045, 0.04), float3(1.02, 1.0, 0.97), float3(0.98, 0.97, 0.92));
+		c = saturation(c, 0.82);
+		c = split_tone(c, float3(0.45, 0.52, 0.48), float3(0.55, 0.50, 0.45), 0.6);
+	} else if (look == 2) {
+		/* Teal & Orange: skin tones toward orange, the rest toward teal */
+		float l = luma(c);
+		float warmth = saturate((c.r - c.b) * 3.0);
+		float3 orange = float3(l * 1.25, l * 0.95, l * 0.65);
+		float3 teal = float3(l * 0.70, l * 1.05, l * 1.15);
+		float3 target = lerp(teal, orange, warmth);
+		c = lerp(c, target, 0.45);
+		c = contrast_curve(c, 0.3);
+		c = saturation(c, 1.15);
+	} else if (look == 3) {
+		/* Cyberpunk: magenta highlights, cyan shadows, punchy */
+		c = contrast_curve(c, 0.45);
+		c = split_tone(c, float3(0.25, 0.55, 0.75), float3(0.80, 0.35, 0.70), 1.0);
+		c = saturation(c, 1.35);
+		c = lift_gamma_gain(c, float3(0.02, 0.0, 0.05), float3(1.0, 0.95, 1.05), float3(1.05, 0.95, 1.08));
+		c *= vignette(uv, 0.3);
+	} else if (look == 4) {
+		/* Noir: high contrast black and white (red filter), vignette */
+		float l = dot(c, float3(0.45, 0.45, 0.10));
+		l = contrast_curve(float3(l, l, l), 0.8).r;
+		l = pow(max(l, 0.0), 1.1);
+		c = float3(l, l, l) * vignette(uv, 0.45);
+	} else if (look == 5) {
+		/* Warm */
+		c = temperature(c, 1.0);
+		c = saturation(c, 1.08);
+		c = contrast_curve(c, 0.1);
+	} else if (look == 6) {
+		/* Cool */
+		c = temperature(c, -1.0);
+		c = saturation(c, 0.92);
+		c = contrast_curve(c, 0.1);
+	} else if (look == 7) {
+		/* Vintage: faded, yellowed, low saturation */
+		c = saturation(c, 0.65);
+		c = lift_gamma_gain(c, float3(0.08, 0.06, 0.03), float3(1.05, 1.0, 0.9), float3(0.95, 0.92, 0.80));
+		c *= vignette(uv, 0.35);
+	} else {
+		/* Bleach bypass: silver retention look */
+		float l = luma(c);
+		float3 b = float3(l, l, l);
+		float3 overlay = l < 0.5 ? 2.0 * c * b : 1.0 - 2.0 * (1.0 - c) * (1.0 - b);
+		c = lerp(c, overlay, 0.7);
+		c = saturation(c, 0.6);
+		c = contrast_curve(c, 0.25);
+	}
+	return saturate(c);
+}
+
+float4 PSLooks(VertData v_in) : TARGET
+{
+	float4 px = image.Sample(def_sampler, v_in.uv);
+	float a = px.a;
+	float3 c = a > 0.0001 ? px.rgb / a : float3(0.0, 0.0, 0.0);
+
+	float3 graded = lerp(c, apply_look(c, v_in.uv), intensity);
+
+	if (split_enabled > 0.5) {
+		if (v_in.uv.x < split_pos)
+			graded = c;
+		if (abs(v_in.uv.x - split_pos) < line_width)
+			return float4(1.0, 1.0, 1.0, 1.0);
+	}
+
+	return float4(graded * a, a);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSLooks(v_in);
+	}
+}

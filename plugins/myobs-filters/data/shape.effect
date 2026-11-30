@@ -1,0 +1,144 @@
+/*
+ * myobs Shape mask + border
+ *
+ * Cuts the source to a shape (circle, rounded rectangle, hexagon, squircle)
+ * using a signed distance field in pixels, so edges are anti-aliased at any
+ * size. Around the shape it draws a border (solid, linear gradient, spinning
+ * conic gradient or rainbow) and an outer glow. The source is premultiplied
+ * alpha and so is the output.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+uniform float2 size;          /* pixels */
+uniform int shape;            /* 0 circle, 1 rounded rect, 2 hexagon, 3 squircle */
+uniform float corner;         /* rounded rect radius, pixels */
+uniform float inset;          /* space kept for border + glow, pixels */
+uniform float border_width;   /* pixels */
+uniform float4 color1;
+uniform float4 color2;
+uniform int gradient;         /* 0 solid, 1 linear, 2 conic, 3 rainbow */
+uniform float angle;          /* radians, includes spin */
+uniform float glow_size;      /* pixels */
+uniform float glow_strength;  /* 0..2 */
+uniform float zoom;
+uniform float2 offset;        /* uv */
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float sd_round_box(float2 p, float2 b, float r)
+{
+	float2 q = abs(p) - b + r;
+	return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+/* pointy top hexagon, r = distance from centre to the flat left/right sides */
+float sd_hexagon(float2 p, float r)
+{
+	float3 k = float3(-0.866025404, 0.5, 0.577350269);
+	p = abs(p.yx);
+	p -= 2.0 * min(dot(k.xy, p), 0.0) * k.xy;
+	p -= float2(clamp(p.x, -k.z * r, k.z * r), r);
+	return length(p) * sign(p.y);
+}
+
+float sd_squircle(float2 p, float2 h)
+{
+	float2 q = abs(p) / h;
+	float2 q2 = q * q;
+	float v = sqrt(sqrt(q2.x * q2.x + q2.y * q2.y));
+	float v3 = max(v * v * v, 0.0001);
+	float2 g = float2(q2.x * q.x / h.x, q2.y * q.y / h.y) / v3;
+	return (v - 1.0) / max(length(g), 0.0001);
+}
+
+float shape_distance(float2 p, float2 half_size)
+{
+	float m = min(half_size.x, half_size.y);
+	if (shape == 0)
+		return length(p) - m;
+	if (shape == 1)
+		return sd_round_box(p, half_size, min(corner, m));
+	if (shape == 2)
+		return sd_hexagon(p, min(half_size.x, half_size.y * 0.866025404));
+	return sd_squircle(p, half_size);
+}
+
+float3 hue_to_rgb(float h)
+{
+	float3 c = abs(frac(h + float3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0;
+	return saturate(c);
+}
+
+float4 border_color(float2 p)
+{
+	if (gradient == 0)
+		return color1;
+
+	float2 dir = float2(cos(angle), sin(angle));
+	if (gradient == 1) {
+		float t = dot(p / (0.5 * size), dir) * 0.5 + 0.5;
+		return lerp(color1, color2, saturate(t));
+	}
+
+	float a = atan2(p.y, p.x) - angle;
+	if (gradient == 2) {
+		float t = 0.5 + 0.5 * cos(a);
+		return lerp(color1, color2, t);
+	}
+	return float4(hue_to_rgb(a / 6.283185307), color1.a);
+}
+
+float4 PSShape(VertData v_in) : TARGET
+{
+	float2 p = (v_in.uv - 0.5) * size;
+	float2 half_size = max(0.5 * size - inset, float2(1.0, 1.0));
+	float d = shape_distance(p, half_size);
+
+	float2 src_uv = 0.5 + (v_in.uv - 0.5) / zoom + offset;
+	float4 content = image.Sample(def_sampler, src_uv);
+
+	float content_cov = saturate(0.5 - d);
+	float border_cov = border_width > 0.0 ? saturate(border_width + 0.5 - d) * saturate(d + 0.5) : 0.0;
+
+	float4 bc = border_color(p);
+	float4 res = content * content_cov;
+	res += float4(bc.rgb * bc.a, bc.a) * border_cov;
+
+	if (glow_size > 0.0 && glow_strength > 0.0) {
+		float dg = max(d - border_width, 0.0);
+		float g = saturate(1.0 - dg / glow_size);
+		g = g * g * glow_strength * saturate(d - border_width + 0.5);
+		float ga = saturate(g * bc.a);
+		res += float4(bc.rgb * ga, ga) * (1.0 - res.a);
+	}
+
+	return res;
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSShape(v_in);
+	}
+}

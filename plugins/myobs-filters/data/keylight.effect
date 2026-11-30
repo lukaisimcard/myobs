@@ -1,0 +1,78 @@
+/*
+ * myobs Virtual key light
+ *
+ * Approximates relighting a face: a soft light pool (elliptical falloff
+ * from the light position) brightens the image multiplicatively, weighted
+ * toward mid tones so highlights do not clip, and the side away from the
+ * light can be darkened for a key/fill contrast. Works on premultiplied
+ * alpha.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+uniform float2 light_pos;    /* uv */
+uniform float2 aspect;       /* (width / height, 1) */
+uniform float radius;        /* in height units */
+uniform float softness;      /* 0..1 */
+uniform float strength;      /* 0..2 */
+uniform float shadow;        /* 0..1 darkening outside the light */
+uniform float4 light_color;
+uniform float show_light;
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float4 PSKeyLight(VertData v_in) : TARGET
+{
+	float4 px = image.Sample(def_sampler, v_in.uv);
+	float a = px.a;
+	float3 c = a > 0.0001 ? px.rgb / a : float3(0.0, 0.0, 0.0);
+
+	float d = length((v_in.uv - light_pos) * aspect);
+	float inner = radius * (1.0 - softness);
+	float outer = radius * (1.0 + softness) + 0.0001;
+	float lit = 1.0 - smoothstep(inner, outer, d);
+	/* light keeps falling off a little inside the pool too (inverse square-ish) */
+	lit *= 1.0 / (1.0 + 2.0 * (d / max(radius, 0.001)) * (d / max(radius, 0.001)) * (1.0 - softness));
+
+	if (show_light > 0.5)
+		return float4(lit, lit, lit, 1.0);
+
+	float l = dot(c, float3(0.2126, 0.7152, 0.0722));
+	/* mid tone weighting: shadows and highlights get less boost */
+	float mid = saturate(4.0 * l * (1.0 - l) + 0.25);
+
+	float3 boost = 1.0 + strength * lit * mid * light_color.rgb;
+	float3 res = c * boost;
+	/* soft highlight roll off */
+	res = res / (1.0 + max(res - 1.0, 0.0));
+	res *= 1.0 - shadow * (1.0 - lit);
+
+	return float4(saturate(res) * a, a);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSKeyLight(v_in);
+	}
+}

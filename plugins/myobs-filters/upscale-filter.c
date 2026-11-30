@@ -3,7 +3,8 @@
  *
  * Upscales any source or scene (filters can be added to scenes too) to a
  * larger resolution on the GPU:
- *   pass 1: Nearest, Bilinear, Bicubic (Catmull-Rom) or Lanczos-3 resampling,
+ *   pass 1: Edge adaptive (FSR 1 EASU style), Nearest, Bilinear,
+ *           Bicubic (Catmull-Rom) or Lanczos-3 resampling,
  *           with optional anti-ringing
  *   pass 2: optional contrast adaptive sharpening at the output resolution
  *
@@ -33,6 +34,7 @@
 #define ALGO_BILINEAR "bilinear"
 #define ALGO_BICUBIC "bicubic"
 #define ALGO_LANCZOS "lanczos"
+#define ALGO_EDGE "edge"
 
 #define MAX_SIZE 8192
 
@@ -89,6 +91,8 @@ static void upscale_update(void *data, obs_data_t *settings)
 		f->technique = "Bilinear";
 	else if (strcmp(algo, ALGO_BICUBIC) == 0)
 		f->technique = "Bicubic";
+	else if (strcmp(algo, ALGO_EDGE) == 0)
+		f->technique = "Edge";
 	else
 		f->technique = "Lanczos";
 }
@@ -284,7 +288,8 @@ static bool algorithm_modified(obs_properties_t *props, obs_property_t *p, obs_d
 {
 	UNUSED_PARAMETER(p);
 	const char *algo = obs_data_get_string(settings, S_ALGORITHM);
-	const bool has_ring = strcmp(algo, ALGO_BICUBIC) == 0 || strcmp(algo, ALGO_LANCZOS) == 0;
+	const bool has_ring = strcmp(algo, ALGO_BICUBIC) == 0 || strcmp(algo, ALGO_LANCZOS) == 0 ||
+			      strcmp(algo, ALGO_EDGE) == 0;
 	obs_property_set_visible(obs_properties_get(props, S_ANTI_RING), has_ring);
 	return true;
 }
@@ -311,6 +316,7 @@ static obs_properties_t *upscale_properties(void *data)
 
 	p = obs_properties_add_list(props, S_ALGORITHM, obs_module_text("Upscale.Algorithm"), OBS_COMBO_TYPE_LIST,
 				    OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(p, obs_module_text("Upscale.Algorithm.Edge"), ALGO_EDGE);
 	obs_property_list_add_string(p, obs_module_text("Upscale.Algorithm.Lanczos"), ALGO_LANCZOS);
 	obs_property_list_add_string(p, obs_module_text("Upscale.Algorithm.Bicubic"), ALGO_BICUBIC);
 	obs_property_list_add_string(p, obs_module_text("Upscale.Algorithm.Bilinear"), ALGO_BILINEAR);
