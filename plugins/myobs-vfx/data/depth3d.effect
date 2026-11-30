@@ -209,7 +209,9 @@ float4 PSRelief(MeshOut v_in) : TARGET
 	} else if (style == 2) {
 		m = line_mask(v_in.uv.y * line_count + time * scan_speed, line_width);
 	} else {
-		m = line_mask(v_in.extra.x * line_count * 0.25 + time * scan_speed * 0.1, line_width);
+		float x = v_in.extra.x * line_count * 0.25 + time * scan_speed * 0.1;
+		/* flat (clamped) depth would light up whole areas: fade lines out where depth is constant */
+		m = line_mask(x, line_width) * saturate(fwidth(x) * 300.0);
 	}
 	float3 holo = lerp(tint.rgb, base * tint.rgb * 2.0, color_mix);
 	float a = saturate(m * (1.0 + glow) + fill) * tex.a;
