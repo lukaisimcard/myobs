@@ -1,0 +1,321 @@
+/* myobs: entry points and shared helpers for the myobs frontend features. */
+#include "Myobs.hpp"
+
+#include <utility/platform.hpp>
+
+#include <util/text-lookup.h>
+
+#include <QAction>
+#include <QApplication>
+#include <QDialog>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QStatusBar>
+#include <QTimer>
+#include <QTreeWidget>
+
+#include <functional>
+#include <memory>
+
+using namespace std;
+
+void MyobsLoadLocale(lookup_t *lookup, const std::string &locale)
+{
+	string path;
+	/* new myobs strings: English first as fallback, then the user's language */
+	if (GetDataFilePath("myobs/locale/en-US.ini", path))
+		text_lookup_add(lookup, path.c_str());
+	if (locale != "en-US" && GetDataFilePath(("myobs/locale/" + locale + ".ini").c_str(), path))
+		text_lookup_add(lookup, path.c_str());
+
+	/* "OBS Studio" -> "myobs" in visible strings, only where we have a matching language file */
+	if (GetDataFilePath(("myobs/rebrand/" + locale + ".ini").c_str(), path))
+		text_lookup_add(lookup, path.c_str());
+	else if (locale.rfind("en", 0) == 0 && GetDataFilePath("myobs/rebrand/en-US.ini", path))
+		text_lookup_add(lookup, path.c_str());
+}
+
+namespace myobs {
+
+filesystem::path ConfigDir()
+{
+	return App()->userConfigLocation / "obs-studio";
+}
+
+/* Small toast in the bottom-right corner of the main window, plus status bar and tray. */
+void Notify(OBSBasic *main, const QString &text, bool warning)
+{
+	blog(LOG_INFO, "[myobs] %s", text.toUtf8().constData());
+
+	static QPointer<QLabel> toast;
+	if (!toast) {
+		toast = new QLabel(main);
+		toast->setObjectName("myobsToast");
+		toast->setWordWrap(true);
+		toast->setMargin(12);
+		toast->setAttribute(Qt::WA_TransparentForMouseEvents);
+	}
+	toast->setStyleSheet(QString("QLabel#myobsToast { background: %1; color: white; border-radius: 6px; }")
+				     .arg(warning ? "rgba(170, 60, 40, 235)" : "rgba(20, 110, 100, 235)"));
+	toast->setText(text);
+	toast->setFixedWidth(360);
+	toast->adjustSize();
+	QRect r = main->rect();
+	int bottom = r.bottom() - (main->statusBar() ? main->statusBar()->height() : 0) - 16;
+	toast->move(r.right() - toast->width() - 16, bottom - toast->height());
+	toast->raise();
+	toast->show();
+
+	static QTimer *hideTimer = nullptr;
+	if (!hideTimer) {
+		hideTimer = new QTimer(main);
+		hideTimer->setSingleShot(true);
+		QObject::connect(hideTimer, &QTimer::timeout, main, []() {
+			if (toast)
+				toast->hide();
+		});
+	}
+	hideTimer->start(7000);
+
+	if (main->statusBar())
+		main->statusBar()->showMessage(text, 10000);
+	if (!main->isActiveWindow())
+		main->SysTrayNotify(text, warning ? QSystemTrayIcon::Warning : QSystemTrayIcon::Information);
+}
+
+/* Opens Settings and selects a page by its title (a Basic.Settings.* locale key). */
+void OpenSettingsPage(OBSBasic *main, const char *pageKey)
+{
+	QString page = T(pageKey);
+	auto tries = make_shared<int>(0);
+	QTimer *timer = new QTimer(main);
+	timer->setInterval(50);
+	QObject::connect(timer, &QTimer::timeout, main, [timer, tries, page]() {
+		for (QWidget *w : QApplication::topLevelWidgets()) {
+			if (!w->inherits("OBSBasicSettings") || !w->isVisible())
+				continue;
+			if (auto *list = w->findChild<QListWidget *>("listWidget")) {
+				for (int i = 0; i < list->count(); i++) {
+					if (list->item(i)->text() == page) {
+						list->setCurrentRow(i);
+						break;
+					}
+				}
+			}
+			timer->deleteLater();
+			return;
+		}
+		if (++(*tries) > 100)
+			timer->deleteLater();
+	});
+	timer->start();
+	MyobsBridge::OpenSettings(main);
+}
+
+} // namespace myobs
+
+using namespace myobs;
+
+void MyobsUiTest(OBSBasic *main);
+
+static void InsertAfter(QMenu *menu, QAction *anchor, QAction *action)
+{
+	QList<QAction *> actions = menu->actions();
+	int idx = actions.indexOf(anchor);
+	if (idx >= 0 && idx + 1 < actions.size())
+		menu->insertAction(actions[idx + 1], action);
+	else
+		menu->addAction(action);
+}
+
+void MyobsInit(OBSBasic *main)
+{
+	Ui::OBSBasic *ui = MyobsBridge::ui(main);
+
+	/* File > Restore Backup... */
+	QAction *restore = new QAction(T("Myobs.Backup.Restore"), main);
+	restore->setObjectName("myobsRestoreBackup");
+	InsertAfter(ui->menu_File, ui->actionShowProfileFolder, restore);
+	QObject::connect(restore, &QAction::triggered, main, [main]() { ShowRestoreDialog(main); });
+
+	/* Tools > Quick Start..., Command Palette... */
+	QAction *quick = new QAction(T("Myobs.QuickStart"), main);
+	quick->setObjectName("myobsQuickStart");
+	ui->menuTools->insertAction(ui->autoConfigure, quick);
+	QObject::connect(quick, &QAction::triggered, main, [main]() { ShowQuickStart(main); });
+
+	QAction *palette = new QAction(T("Myobs.Palette"), main);
+	palette->setObjectName("myobsCommandPalette");
+	palette->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_K));
+	InsertAfter(ui->menuTools, ui->autoConfigure, palette);
+	QObject::connect(palette, &QAction::triggered, main, [main]() { ShowCommandPalette(main); });
+
+	InitBackup(main);
+	main->AddDockWidget(CreateHealthDock(main), Qt::RightDockWidgetArea);
+	InitAudioReconnect(main);
+	InitLayouts(main);
+	MyobsUiTest(main);
+}
+
+void MyobsFirstRun(OBSBasic *main)
+{
+	ShowQuickStart(main);
+}
+
+/* Dev UI test: MYOBS_UITEST=step,step,... runs steps 1.5 s apart after startup and saves
+ * screenshots to MYOBS_UITEST_OUT. Steps: layout:<Preset>, palette:<query>, quickstart,
+ * restore, notify, shot:<name>. Used by myobs/scripts/test_ui.ps1, does nothing otherwise. */
+static QWidget *FindTop(const char *objectName)
+{
+	for (QWidget *w : QApplication::topLevelWidgets())
+		if (w->isVisible() && w->objectName() == objectName)
+			return w;
+	return nullptr;
+}
+
+void MyobsUiTest(OBSBasic *main)
+{
+	QString steps = qEnvironmentVariable("MYOBS_UITEST");
+	if (steps.isEmpty())
+		return;
+	QString out = qEnvironmentVariable("MYOBS_UITEST_OUT", ".");
+	auto shot = [out](QWidget *w, const QString &name) {
+		if (!w)
+			return;
+		bool ok = w->grab().save(out + "/" + name + ".png");
+		blog(LOG_INFO, "[myobs] uitest shot %s: %s", name.toUtf8().constData(), ok ? "saved" : "FAILED");
+	};
+	int t = 4000;
+	auto at = [&](int delay, function<void()> fn) { QTimer::singleShot(t + delay, main, fn); };
+	for (const QString &step : steps.split(',')) {
+		QString name = step.section(':', 0, 0), arg = step.section(':', 1);
+		if (name == "layout") {
+			at(0, [main, arg]() { ApplyLayout(main, arg); });
+			at(1000, [main, shot, arg]() { shot(main, "layout_" + arg); });
+		} else if (name == "palette") {
+			at(0, [main, arg]() {
+				ShowCommandPalette(main);
+				if (QWidget *p = FindTop("myobsCommandPalette"))
+					p->findChild<QLineEdit *>()->setText(arg);
+			});
+			at(800, [shot, arg]() {
+				QWidget *p = FindTop("myobsCommandPalette");
+				shot(p, "palette_" + QString(arg).replace(' ', '_'));
+				if (p)
+					p->close();
+			});
+		} else if (name == "quickstart") {
+			at(0, [main]() { ShowQuickStart(main); });
+			for (int page = 0; page < 3; page++) {
+				at(800 + page * 700, [shot, page]() {
+					QWidget *d = FindTop("myobsQuickStart");
+					shot(d, QString("quickstart_%1").arg(page + 1));
+					if (!d)
+						return;
+					if (page < 2) {
+						if (auto *next = d->findChild<QPushButton *>("myobsNext"))
+							next->click();
+					} else {
+						static_cast<QDialog *>(d)->reject();
+					}
+				});
+			}
+			t += 2000;
+		} else if (name == "quickstart-finish") {
+			at(0, [main]() { ShowQuickStart(main); });
+			at(800, []() {
+				QWidget *d = FindTop("myobsQuickStart");
+				auto *next = d ? d->findChild<QPushButton *>("myobsNext") : nullptr;
+				for (int i = 0; next && i < 3; i++)
+					next->click();
+			});
+			at(3000, [shot]() {
+				QWidget *s = QApplication::activeModalWidget();
+				shot(s, "quickstart_settings");
+				if (auto *dlg = qobject_cast<QDialog *>(s))
+					dlg->reject();
+			});
+			at(4000, [main, shot]() { shot(main, "quickstart_done"); });
+			t += 3500;
+		} else if (name == "restore-first") {
+			at(0, [main]() { ShowRestoreDialog(main); });
+			at(800, []() {
+				QWidget *d = FindTop("myobsRestore");
+				auto *tree = d ? d->findChild<QTreeWidget *>() : nullptr;
+				if (!tree)
+					return;
+				QTreeWidgetItem *leaf = tree->topLevelItem(0)->child(0);
+				leaf = leaf ? leaf->child(0) : nullptr;
+				if (!leaf)
+					return;
+				tree->setCurrentItem(leaf);
+				for (auto *b : d->findChildren<QPushButton *>())
+					if (b->text() == T("Myobs.Backup.RestoreButton"))
+						QTimer::singleShot(0, b, &QPushButton::click);
+			});
+			at(1800, [shot]() {
+				/* "switch now?" question: answer No */
+				auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+				shot(box, "restore_question");
+				if (box && box->button(QMessageBox::No))
+					box->button(QMessageBox::No)->click();
+			});
+			at(2600, [shot]() {
+				QWidget *d = FindTop("myobsRestore");
+				shot(d, "restore_after");
+				if (d)
+					static_cast<QDialog *>(d)->reject();
+			});
+			t += 1500;
+		} else if (name == "audio-reconnect") {
+			/* a mic source whose device id vanished, but whose device name is still present */
+			auto holder = make_shared<OBSSource>();
+			at(0, [holder]() {
+				obs_properties_t *props = obs_get_source_properties("wasapi_input_capture");
+				obs_property_t *p = obs_properties_get(props, "device_id");
+				QString devName;
+				for (size_t i = 0; p && i < obs_property_list_item_count(p); i++)
+					if (strcmp(obs_property_list_item_string(p, i), "default") != 0) {
+						devName = QString::fromUtf8(obs_property_list_item_name(p, i));
+						break;
+					}
+				obs_properties_destroy(props);
+				blog(LOG_INFO, "[myobs] uitest audio-reconnect: pretending '%s' got a new id",
+				     devName.toUtf8().constData());
+				OBSDataAutoRelease s = obs_data_create();
+				obs_data_set_string(s, "device_id", "{myobs-uitest-gone-device}");
+				OBSSourceAutoRelease src =
+					obs_source_create("wasapi_input_capture", "myobs-uitest-mic", s, nullptr);
+				OBSDataAutoRelease priv = obs_source_get_private_settings(src);
+				obs_data_set_string(priv, "myobs_device_name", ("2- " + devName).toUtf8().constData());
+				*holder = src.Get();
+			});
+			at(6000, [holder]() {
+				OBSDataAutoRelease s = obs_source_get_settings(*holder);
+				blog(LOG_INFO, "[myobs] uitest audio-reconnect: device_id now %s",
+				     obs_data_get_string(s, "device_id"));
+				obs_source_remove(*holder);
+				*holder = nullptr;
+			});
+			t += 6000;
+		} else if (name == "restore") {
+			at(0, [main]() { ShowRestoreDialog(main); });
+			at(1000, [shot]() {
+				QWidget *d = FindTop("myobsRestore");
+				shot(d, "restore");
+				if (d)
+					static_cast<QDialog *>(d)->reject();
+			});
+		} else if (name == "notify") {
+			at(0, [main]() { Notify(main, "myobs test notification"); });
+			at(500, [main, shot]() { shot(main, "notify"); });
+		} else if (name == "shot") {
+			at(0, [main, shot, arg]() { shot(main, arg); });
+		}
+		t += 1500;
+	}
+}
