@@ -21,7 +21,7 @@ static void lines_vp(const struct matrix4 *vp, const struct vec3 *pts, size_t co
 			n = 500;
 		struct vec4 c;
 		color_vec(&c, color);
-		gs_effect_set_matrix4(fx->vp, vp);
+		m3d_set_mat(fx->vp, vp);
 		gs_effect_set_vec4(fx->line_color, &c);
 		gs_technique_t *tech = gs_effect_get_technique(fx->e, "Line");
 		gs_technique_begin(tech);
@@ -187,7 +187,7 @@ static void draw_grid(const struct m3d_view *v)
 	}
 	struct vec4 fp;
 	vec4_set(&fp, 0, 0, ext * 0.6f, 0);
-	gs_effect_set_matrix4(fx->vp, &v->view_proj);
+	m3d_set_mat(fx->vp, &v->view_proj);
 	gs_effect_set_vec3(fx->cam_pos, &v->eye);
 	gs_effect_set_vec4(fx->fog_par, &fp);
 	gs_technique_t *tech = gs_effect_get_technique(fx->e, "Grid");

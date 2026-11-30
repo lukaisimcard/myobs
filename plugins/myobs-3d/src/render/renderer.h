@@ -49,6 +49,15 @@ struct m3d_fx {
 };
 struct m3d_fx *m3d_fx(void);
 
+/* D3D11 HLSL reads matrices column-major and libobs uploads them as-is (it transposes only its own ViewProj),
+ * so custom float4x4 params are transposed here for mul(float4(p, 1), M) row-vector math. */
+static inline void m3d_set_mat(gs_eparam_t *p, const struct matrix4 *m)
+{
+	struct matrix4 t;
+	matrix4_transpose(&t, m);
+	gs_effect_set_matrix4(p, &t);
+}
+
 #ifdef __cplusplus
 }
 #endif

@@ -251,7 +251,7 @@ static void node_world(m3d_asset *a, uint32_t i, int depth, uint8_t *done)
 	struct quat q;
 	vec3_set(&pos, n->translation[0], n->translation[1], n->translation[2]);
 	vec3_set(&scale, n->scale[0], n->scale[1], n->scale[2]);
-	quat_set(&q, n->rotation[0], n->rotation[1], n->rotation[2], n->rotation[3]);
+	m3d_quat_set(&q, n->rotation[0], n->rotation[1], n->rotation[2], n->rotation[3]);
 	if (quat_dot(&q, &q) < 1e-12f)
 		quat_identity(&q);
 	quat_norm(&q, &q);

@@ -5,9 +5,8 @@
 #include <util/threading.h>
 #include <util/bmem.h>
 
-/* D3D11 in libobs uses FrontCounterClockwise = true on the render target (y down), so our CCW (y up)
- * front faces arrive as clockwise: culling GS_FRONT removes the back faces. */
-#define M3D_CULL_BACKFACES GS_FRONT
+/* CCW front faces (glTF). Verified in a render: GS_BACK removes the back faces with our projection. */
+#define M3D_CULL_BACKFACES GS_BACK
 
 #define MAX_LIGHTS 8
 #define MAX_SHADOWS 2
@@ -731,17 +730,17 @@ static void set_frame_params(m3d_renderer *r, struct m3d_fx *fx, const struct m3
 	gs_effect_set_vec4(fx->fog_col, &fc);
 	gs_effect_set_vec4(fx->fog_par, &fp);
 	gs_effect_set_vec3(fx->cam_pos, &v->eye);
-	gs_effect_set_matrix4(fx->vp, &v->view_proj);
+	m3d_set_mat(fx->vp, &v->view_proj);
 	/* shadows */
 	gs_texture_t *s0 = NULL, *s1 = NULL;
 	for (int i = 0; i < r->num_lights; i++) {
 		struct light_item *l = &r->lights[i];
 		if (l->shadow_index == 0) {
 			s0 = gs_texrender_get_texture(r->shadow_tr[0]);
-			gs_effect_set_matrix4(fx->sh_vp0, &l->vp);
+			m3d_set_mat(fx->sh_vp0, &l->vp);
 		} else if (l->shadow_index == 1) {
 			s1 = gs_texrender_get_texture(r->shadow_tr[1]);
-			gs_effect_set_matrix4(fx->sh_vp1, &l->vp);
+			m3d_set_mat(fx->sh_vp1, &l->vp);
 		}
 	}
 	gs_effect_set_texture(fx->sh_tex0, s0);
@@ -756,12 +755,12 @@ static void set_frame_params(m3d_renderer *r, struct m3d_fx *fx, const struct m3
 
 static void set_item_params(struct m3d_fx *fx, const struct draw_item *it)
 {
-	gs_effect_set_matrix4(fx->world, &it->world);
+	m3d_set_mat(fx->world, &it->world);
 	struct matrix4 inv, nrm;
 	if (!matrix4_inv(&inv, &it->world))
 		matrix4_identity(&inv);
 	matrix4_transpose(&nrm, &inv);
-	gs_effect_set_matrix4(fx->nrm, &nrm);
+	m3d_set_mat(fx->nrm, &nrm);
 	const struct rmat *m = &it->m;
 	gs_effect_set_vec4(fx->base_color, &m->color);
 	gs_effect_set_texture(fx->base_tex, m->tex);
@@ -814,7 +813,7 @@ static void render_shadow_maps(m3d_renderer *r, struct m3d_fx *fx, uint32_t size
 			struct draw_item *it = &r->items.array[i];
 			if (!it->m.cast)
 				continue;
-			gs_effect_set_matrix4(fx->vp, &l->vp);
+			m3d_set_mat(fx->vp, &l->vp);
 			set_item_params(fx, it);
 			gs_technique_t *tech = gs_effect_get_technique(fx->e, "Shadow");
 			gs_technique_begin(tech);

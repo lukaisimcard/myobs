@@ -27,10 +27,19 @@ static inline void m3d_qmul(struct quat *dst, const struct quat *a, const struct
 	*dst = r;
 }
 
+/* libobs quat_set uses _mm_set_ps(x, y, z, w), which stores the lanes reversed: never use it */
+static inline void m3d_quat_set(struct quat *q, float x, float y, float z, float w)
+{
+	q->x = x;
+	q->y = y;
+	q->z = z;
+	q->w = w;
+}
+
 static inline void m3d_qaxis(struct quat *q, float ax, float ay, float az, float rad)
 {
 	float s = sinf(rad * 0.5f);
-	quat_set(q, ax * s, ay * s, az * s, cosf(rad * 0.5f));
+	m3d_quat_set(q, ax * s, ay * s, az * s, cosf(rad * 0.5f));
 }
 
 /* rotate v by q */
