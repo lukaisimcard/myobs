@@ -142,6 +142,15 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
   image, green screen or mask output; models MediaPipe (default, Apache-2.0), selfie, multiclass, PP-HumanSeg, RVM
   (GPL-3.0, CMake option MYOBS_AI_GPL3_MODELS); guided-filter edges, temporal smoothing, every-N-frames, async.
   MediaPipe on an RTX 3060 Ti: 4.5 ms inference. Plus **AI Low-light Enhance** (about 1 ms on GPU).
+- **Advanced Mask** (myobs-vfx): shape (rect, rounded, circle, ellipse, star, heart, polygon), gradient and source/image
+  masks with feather, invert, outside opacity; adjust mode (brightness/contrast/saturation/hue/blur inside the mask only).
+  Test: `python myobs/scripts/advmask_test.py`.
+- **Custom Shader presets**: 23 built-in shaders (RGB split, scanlines, zoom blur, ripple, swirl, kaleidoscope, halftone,
+  dither, edge detect, glow, fisheye, matrix rain, film grain, night vision, thermal, cartoon...) with their uniforms
+  shown as properties. Test: `python myobs/scripts/shader_presets_test.py`.
+- **Live Captions** (plugins/myobs-captions): offline whisper.cpp (v1.9.6, ggml-base-q8_0, CPU AVX2) audio filter on
+  any audio source: language, translate to English, partial results, profanity filter, text source output, .srt
+  next to recordings, stream captions; plus a styled Captions source. About 0.8 s per pass on 4 threads.
 - **Control docks** (frontend/myobs): Downstream Keyer (overlay scenes on air over every scene, show/hide hotkeys, fade),
   Scene Notes (rich text per scene), Auto Scene Switcher (rules: window, idle, time, audio level, media end).
 - **More docks and tools** (frontend/myobs): Quick Access (search every source, properties/filters/interact, favourites),

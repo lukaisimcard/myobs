@@ -100,7 +100,7 @@ OBS merges stay easy.
 | Remember to Talk | Remember to Talk warning | **done** |
 | Better Screenshot | Screenshot tools + hotkeys | **done** |
 | VinciFlow Lower Thirds | Lower Thirds dock + source | **done** |
-| Advanced Masks | Advanced Mask filter | in progress |
-| obs-shaderfilter | Shader preset library | in progress |
+| Advanced Masks | Advanced Mask filter | **done** |
+| obs-shaderfilter | Shader preset library (23) | **done** |
 | Background Removal | AI Background (any GPU) + Low-light | **done** |
-| LocalVocal | Live Captions (offline) | in progress |
+| LocalVocal | Live Captions (offline) | **done** (stream captions not tested live) |
