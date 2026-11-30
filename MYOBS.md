@@ -138,6 +138,10 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
 - **Vertical canvas** (plugins/myobs-vertical, improves on Aitum Vertical): second 1080x1920 canvas with its own scenes,
   Vertical dock (preview, scenes, sources), Add from main (source, scene, or all items scaled to fit), layouts
   Fit/Fill/Top/Bottom/Center, own Record + RTMP stream (NVENC or x264, can follow the main ones), vertical virtual camera.
+- **AI Background** (plugins/myobs-ai, works on any GPU via ONNX Runtime DirectML, CPU fallback): blur, remove, color,
+  image, green screen or mask output; models MediaPipe (default, Apache-2.0), selfie, multiclass, PP-HumanSeg, RVM
+  (GPL-3.0, CMake option MYOBS_AI_GPL3_MODELS); guided-filter edges, temporal smoothing, every-N-frames, async.
+  MediaPipe on an RTX 3060 Ti: 4.5 ms inference. Plus **AI Low-light Enhance** (about 1 ms on GPU).
 - **Control docks** (frontend/myobs): Downstream Keyer (overlay scenes on air over every scene, show/hide hotkeys, fade),
   Scene Notes (rich text per scene), Auto Scene Switcher (rules: window, idle, time, audio level, media end).
 - **More docks and tools** (frontend/myobs): Quick Access (search every source, properties/filters/interact, favourites),

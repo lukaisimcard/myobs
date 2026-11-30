@@ -102,5 +102,5 @@ OBS merges stay easy.
 | VinciFlow Lower Thirds | Lower Thirds dock + source | **done** |
 | Advanced Masks | Advanced Mask filter | in progress |
 | obs-shaderfilter | Shader preset library | in progress |
-| Background Removal | AI Background (any GPU) | in progress |
+| Background Removal | AI Background (any GPU) + Low-light | **done** |
 | LocalVocal | Live Captions (offline) | in progress |
