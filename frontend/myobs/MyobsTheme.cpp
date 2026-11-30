@@ -116,9 +116,11 @@ void GlassCaption(QWidget *w, bool on)
 	BOOL dark = TRUE;
 	set(h, kDarkMode, &dark, sizeof(dark));
 	int backdrop = on ? 3 /* DWMSBT_TRANSIENTWINDOW, acrylic */ : 0 /* auto */;
-	set(h, kBackdrop, &backdrop, sizeof(backdrop));
+	HRESULT hr = set(h, kBackdrop, &backdrop, sizeof(backdrop));
 	DWORD border = on ? RGB(0x3A, 0x8E, 0xE6) : kColorDefault;
 	set(h, kBorderColor, &border, sizeof(border));
+	if (w == App()->GetMainWindow())
+		blog(LOG_INFO, "[myobs] Aero Glass caption %s (backdrop hr=0x%08lx)", on ? "on" : "off", (unsigned long)hr);
 }
 
 /* Popup menu: blur behind its (translucent) pixels, or an opaque fill when glass is off */
@@ -130,7 +132,12 @@ void GlassMenu(QWidget *menu, bool on)
 	AccentPolicy a = {on ? 4 /* acrylic blur */ : 1 /* gradient fill */, 0,
 			  on ? 0x30261E16u : 0xFF281E18u, 0};
 	WinCompAttrData d = {19 /* WCA_ACCENT_POLICY */, &a, sizeof(a)};
-	set((HWND)menu->winId(), &d);
+	BOOL ok = set((HWND)menu->winId(), &d);
+	static bool logged = false;
+	if (!logged) {
+		logged = true;
+		blog(LOG_INFO, "[myobs] Aero Glass menu blur %s (%s)", on ? "on" : "off", ok ? "ok" : "failed");
+	}
 }
 #else
 void GlassCaption(QWidget *, bool) {}
@@ -171,7 +178,18 @@ public:
 protected:
 	bool eventFilter(QObject *obj, QEvent *e) override
 	{
-		if (e->type() == QEvent::Polish && obj->isWidgetType()) {
+		if (e->type() == QEvent::ChildAdded && obj->isWidgetType() &&
+		    static_cast<QChildEvent *>(e)->child()->isWidgetType() && GlassWanted()) {
+			/* menus with a parent: make them translucent before their native window exists */
+			QPointer<QObject> child = static_cast<QChildEvent *>(e)->child();
+			QTimer::singleShot(0, this, [child]() {
+				if (child && IsPopupMenu(child)) {
+					auto *m = static_cast<QWidget *>(child.data());
+					if (!m->testAttribute(Qt::WA_WState_Created))
+						m->setAttribute(Qt::WA_TranslucentBackground);
+				}
+			});
+		} else if (e->type() == QEvent::Polish && obj->isWidgetType()) {
 			auto *w = static_cast<QWidget *>(obj);
 			if (IsPopupMenu(w) && !w->testAttribute(Qt::WA_WState_Created) && GlassWanted())
 				w->setAttribute(Qt::WA_TranslucentBackground);
@@ -204,6 +222,12 @@ void InitGlass(OBSBasic *main)
 	config_t *cfg = App()->GetUserConfig();
 	config_set_default_bool(cfg, "myobs", "AeroGlass", true);
 	qApp->installEventFilter(new GlassFilter(main));
+	if (GlassWanted()) {
+		/* menus built by setupUi before this filter existed */
+		for (QMenu *m : main->findChildren<QMenu *>())
+			if (!m->testAttribute(Qt::WA_WState_Created))
+				m->setAttribute(Qt::WA_TranslucentBackground);
+	}
 
 	Ui::OBSBasic *ui = MyobsBridge::ui(main);
 	QAction *glass = new QAction(myobs::T("Myobs.AeroGlass"), main);
