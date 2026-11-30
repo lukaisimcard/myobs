@@ -5,9 +5,11 @@
  * pitch / yaw / roll, field of view, position, zoom and an optional slow
  * auto-orbit. The source is rendered to a texture with a transparent border
  * (for smooth edges) and drawn as a 3D quad into an output texture.
+ * React to audio: the quad pops toward the camera and tilts on the beat or with the level.
  */
 
 #include "vfx-common.h"
+#include "vfx-audio.h"
 
 #define S_PITCH "pitch"
 #define S_YAW "yaw"
@@ -44,6 +46,10 @@ struct transform3d {
 	float orbit_time;
 
 	uint32_t cx, cy, out_cx, out_cy;
+
+	struct vfx_audio audio;
+	float ar_zoom, ar_tilt, ar_spin, ar_value;
+	float spin_angle;
 };
 
 static const char *t3d_get_name(void *unused)
@@ -69,6 +75,10 @@ static void t3d_update(void *data, obs_data_t *s)
 	f->orbit_speed = (float)obs_data_get_double(s, S_ORBIT_SPEED);
 	f->orbit_range = (float)obs_data_get_double(s, S_ORBIT_RANGE);
 	f->orbit_tilt = (float)obs_data_get_double(s, S_ORBIT_TILT);
+	f->ar_zoom = (float)obs_data_get_double(s, "ar_zoom") / 100.0f;
+	f->ar_tilt = (float)obs_data_get_double(s, "ar_tilt");
+	f->ar_spin = (float)obs_data_get_double(s, "ar_spin");
+	vfx_audio_update(&f->audio, s);
 }
 
 static void *t3d_create(obs_data_t *settings, obs_source_t *context)
@@ -76,6 +86,7 @@ static void *t3d_create(obs_data_t *settings, obs_source_t *context)
 	struct transform3d *f = bzalloc(sizeof(*f));
 	f->context = context;
 	vfx_xform_reset(&f->base);
+	vfx_audio_init(&f->audio);
 
 	obs_enter_graphics();
 	f->tr_in = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
@@ -89,6 +100,7 @@ static void *t3d_create(obs_data_t *settings, obs_source_t *context)
 static void t3d_destroy(void *data)
 {
 	struct transform3d *f = data;
+	vfx_audio_free(&f->audio);
 	obs_enter_graphics();
 	gs_texrender_destroy(f->tr_in);
 	gs_texrender_destroy(f->tr_out);
@@ -113,6 +125,13 @@ static void t3d_tick(void *data, float seconds)
 	} else {
 		f->orbit_time = 0.0f;
 	}
+
+	vfx_audio_tick(&f->audio, seconds, &f->ar_value);
+	/* spin: the level pushes a yaw rotation that keeps turning, faster when it is loud */
+	if (f->ar_spin > 0.0f && f->audio.enabled)
+		f->spin_angle = fmodf(f->spin_angle + f->ar_spin * f->ar_value * seconds, 360.0f);
+	else
+		f->spin_angle = 0.0f;
 }
 
 static void t3d_render(void *data, gs_effect_t *effect)
@@ -137,6 +156,11 @@ static void t3d_render(void *data, gs_effect_t *effect)
 		else
 			xf.yaw += sinf(phase) * f->orbit_range * 0.5f;
 		xf.pitch += sinf(phase * 0.5f + 1.3f) * f->orbit_tilt;
+	}
+	if (f->ar_value > 0.0f || f->spin_angle != 0.0f) {
+		xf.scale *= 1.0f + f->ar_zoom * f->ar_value;
+		xf.pitch += f->ar_tilt * f->ar_value;
+		xf.yaw += f->spin_angle;
 	}
 
 	gs_texrender_reset(f->tr_out);
@@ -183,6 +207,17 @@ static bool orbit_modified(obs_properties_t *props, obs_property_t *p, obs_data_
 	return true;
 }
 
+static void t3d_audio_props(obs_properties_t *g)
+{
+	obs_property_t *p;
+	p = obs_properties_add_float_slider(g, "ar_zoom", obs_module_text("T3D.AudioZoom"), 0.0, 100.0, 1.0);
+	obs_property_float_set_suffix(p, "%");
+	p = obs_properties_add_float_slider(g, "ar_tilt", obs_module_text("T3D.AudioTilt"), -45.0, 45.0, 0.5);
+	obs_property_float_set_suffix(p, "\xC2\xB0");
+	p = obs_properties_add_float_slider(g, "ar_spin", obs_module_text("T3D.AudioSpin"), 0.0, 720.0, 5.0);
+	obs_property_float_set_suffix(p, "\xC2\xB0/s");
+}
+
 static obs_properties_t *t3d_properties(void *data)
 {
 	UNUSED_PARAMETER(data);
@@ -221,6 +256,7 @@ static obs_properties_t *t3d_properties(void *data)
 	p = obs_properties_add_float_slider(props, S_ORBIT_TILT, obs_module_text("T3D.OrbitTilt"), 0.0, 45.0, 0.5);
 	obs_property_float_set_suffix(p, "\xC2\xB0");
 
+	vfx_audio_add_properties(props, t3d_audio_props);
 	return props;
 }
 
@@ -237,6 +273,10 @@ static void t3d_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, S_ORBIT_SPEED, 4.0);
 	obs_data_set_default_double(s, S_ORBIT_RANGE, 40.0);
 	obs_data_set_default_double(s, S_ORBIT_TILT, 6.0);
+	vfx_audio_defaults(s);
+	obs_data_set_default_double(s, "ar_zoom", 15.0);
+	obs_data_set_default_double(s, "ar_tilt", 6.0);
+	obs_data_set_default_double(s, "ar_spin", 0.0);
 }
 
 static uint32_t t3d_width(void *data)

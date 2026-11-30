@@ -1,9 +1,12 @@
 /*
  * myobs retro / glitch filters: Glitch, VHS / CRT and Pixelate.
  * All three share retro.effect and are animated with the time from video_tick.
+ * React to audio: the beat or level of an audio source boosts the effect (glitch bursts,
+ * VHS tracking hits, pixel size jumps).
  */
 
 #include "vfx-common.h"
+#include "vfx-audio.h"
 
 enum retro_kind { RETRO_GLITCH, RETRO_VHS, RETRO_PIXELATE };
 
@@ -21,6 +24,10 @@ struct retro_filter {
 	float curvature, scanlines, aberration, noise, vignette, jitter, bleed;
 	/* pixelate */
 	float pixel_size, gap;
+
+	/* audio react */
+	struct vfx_audio audio;
+	float ar_amount, ar_value;
 };
 
 static const char *glitch_name(void *u)
@@ -49,6 +56,8 @@ static float getf(obs_data_t *s, const char *k)
 static void retro_update(void *data, obs_data_t *s)
 {
 	struct retro_filter *f = data;
+	f->ar_amount = getf(s, "ar_amount") / 100.0f;
+	vfx_audio_update(&f->audio, s);
 	switch (f->kind) {
 	case RETRO_GLITCH:
 		f->strength = getf(s, "strength") / 100.0f;
@@ -79,6 +88,7 @@ static void retro_update(void *data, obs_data_t *s)
 static void retro_destroy(void *data)
 {
 	struct retro_filter *f = data;
+	vfx_audio_free(&f->audio);
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
 	obs_leave_graphics();
@@ -91,6 +101,7 @@ static void *retro_create(enum retro_kind kind, obs_data_t *settings, obs_source
 	f->context = context;
 	f->kind = kind;
 	f->seed = (float)(rand() % 1000) / 10.0f;
+	vfx_audio_init(&f->audio);
 
 	obs_enter_graphics();
 	f->effect = vfx_load_effect("retro.effect");
@@ -122,6 +133,7 @@ static void *pixelate_create(obs_data_t *s, obs_source_t *c)
 static void retro_tick(void *data, float seconds)
 {
 	struct retro_filter *f = data;
+	vfx_audio_tick(&f->audio, seconds, &f->ar_value);
 	if (f->animate) {
 		f->time += seconds;
 		if (f->time > 10000.0f) /* keep float precision for the hashes */
@@ -160,27 +172,28 @@ static void retro_render(void *data, gs_effect_t *effect)
 	set_float(e, "seed", f->seed);
 
 	const char *tech = "Pixelate";
+	const float a = f->ar_amount * f->ar_value; /* 0 when audio react is off */
 	switch (f->kind) {
 	case RETRO_GLITCH:
 		tech = "Glitch";
-		set_float(e, "strength", f->strength);
-		set_float(e, "rgb_split", f->rgb_split);
+		set_float(e, "strength", fminf(f->strength + a, 1.0f));
+		set_float(e, "rgb_split", f->rgb_split * (1.0f + 3.0f * a) + 10.0f * a);
 		set_float(e, "block_size", f->block_size);
-		set_float(e, "frequency", f->frequency);
+		set_float(e, "frequency", fminf(f->frequency + a, 1.0f));
 		set_float(e, "speed", f->speed);
 		break;
 	case RETRO_VHS:
 		tech = "VHS";
 		set_float(e, "curvature", f->curvature);
 		set_float(e, "scanlines", f->scanlines);
-		set_float(e, "aberration", f->aberration);
-		set_float(e, "noise", f->noise);
+		set_float(e, "aberration", f->aberration * (1.0f + 3.0f * a) + 4.0f * a);
+		set_float(e, "noise", fminf(f->noise + 0.6f * a, 1.0f));
 		set_float(e, "vignette", f->vignette);
-		set_float(e, "jitter", f->jitter);
+		set_float(e, "jitter", fminf(f->jitter + a, 1.0f));
 		set_float(e, "bleed", f->bleed);
 		break;
 	case RETRO_PIXELATE:
-		set_float(e, "pixel_size", f->pixel_size);
+		set_float(e, "pixel_size", f->pixel_size * (1.0f + 3.0f * a));
 		set_float(e, "gap", f->gap);
 		break;
 	}
@@ -200,6 +213,17 @@ static obs_property_t *slider(obs_properties_t *props, const char *key, const ch
 	return p;
 }
 
+static void retro_audio_props(obs_properties_t *g)
+{
+	slider(g, "ar_amount", "AudioReact.Amount", 0.0, 200.0, 1.0, "%");
+}
+
+static void retro_audio_defaults(obs_data_t *s)
+{
+	vfx_audio_defaults(s);
+	obs_data_set_default_double(s, "ar_amount", 80.0);
+}
+
 static obs_properties_t *glitch_props(void *data)
 {
 	UNUSED_PARAMETER(data);
@@ -209,6 +233,7 @@ static obs_properties_t *glitch_props(void *data)
 	slider(props, "block_size", "Glitch.BlockSize", 2.0, 200.0, 1.0, " px");
 	slider(props, "frequency", "Glitch.Frequency", 0.0, 100.0, 1.0, "%");
 	slider(props, "speed", "Glitch.Speed", 1.0, 30.0, 0.5, "/s");
+	vfx_audio_add_properties(props, retro_audio_props);
 	return props;
 }
 
@@ -219,6 +244,7 @@ static void glitch_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "block_size", 24.0);
 	obs_data_set_default_double(s, "frequency", 25.0);
 	obs_data_set_default_double(s, "speed", 8.0);
+	retro_audio_defaults(s);
 }
 
 static obs_properties_t *vhs_props(void *data)
@@ -232,6 +258,7 @@ static obs_properties_t *vhs_props(void *data)
 	slider(props, "vignette", "VHS.Vignette", 0.0, 100.0, 1.0, "%");
 	slider(props, "jitter", "VHS.Jitter", 0.0, 100.0, 1.0, "%");
 	slider(props, "bleed", "VHS.Bleed", 0.0, 100.0, 1.0, "%");
+	vfx_audio_add_properties(props, retro_audio_props);
 	return props;
 }
 
@@ -244,6 +271,7 @@ static void vhs_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "vignette", 60.0);
 	obs_data_set_default_double(s, "jitter", 40.0);
 	obs_data_set_default_double(s, "bleed", 30.0);
+	retro_audio_defaults(s);
 }
 
 static obs_properties_t *pixelate_props(void *data)
@@ -252,6 +280,7 @@ static obs_properties_t *pixelate_props(void *data)
 	obs_properties_t *props = obs_properties_create();
 	slider(props, "pixel_size", "Pixelate.Size", 1.0, 256.0, 1.0, " px");
 	slider(props, "gap", "Pixelate.Gap", 0.0, 50.0, 1.0, "%");
+	vfx_audio_add_properties(props, retro_audio_props);
 	return props;
 }
 
@@ -259,6 +288,7 @@ static void pixelate_defaults(obs_data_t *s)
 {
 	obs_data_set_default_double(s, "pixel_size", 16.0);
 	obs_data_set_default_double(s, "gap", 0.0);
+	retro_audio_defaults(s);
 }
 
 struct obs_source_info myobs_glitch_filter = {

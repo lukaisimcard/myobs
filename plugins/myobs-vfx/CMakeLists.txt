@@ -9,6 +9,8 @@ target_sources(
     myobs-vfx.c
     vfx-common.c
     vfx-common.h
+    vfx-audio.c
+    vfx-audio.h
     transform3d-filter.c
     retro-filters.c
     bloom-filter.c

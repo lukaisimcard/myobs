@@ -3,9 +3,11 @@
  *
  * bright pass (soft threshold, downsampled) -> separable gaussian blur
  * (several iterations, ping-pong) -> additive combine with tint.
+ * React to audio: the glow flashes on the beat or breathes with the level.
  */
 
 #include "vfx-common.h"
+#include "vfx-audio.h"
 
 struct bloom_filter {
 	obs_source_t *context;
@@ -16,6 +18,9 @@ struct bloom_filter {
 	struct vec4 tint;
 	bool glow_alpha;
 	int downsample;
+
+	struct vfx_audio audio;
+	float ar_amount, ar_value;
 };
 
 static const char *bloom_get_name(void *u)
@@ -36,11 +41,20 @@ static void bloom_update(void *data, obs_data_t *s)
 	f->downsample = (int)obs_data_get_int(s, "quality");
 	if (f->downsample < 1)
 		f->downsample = 4;
+	f->ar_amount = (float)obs_data_get_double(s, "ar_amount") / 100.0f;
+	vfx_audio_update(&f->audio, s);
+}
+
+static void bloom_tick(void *data, float seconds)
+{
+	struct bloom_filter *f = data;
+	vfx_audio_tick(&f->audio, seconds, &f->ar_value);
 }
 
 static void bloom_destroy(void *data)
 {
 	struct bloom_filter *f = data;
+	vfx_audio_free(&f->audio);
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
 	gs_texrender_destroy(f->tr_src);
@@ -54,6 +68,7 @@ static void *bloom_create(obs_data_t *settings, obs_source_t *context)
 {
 	struct bloom_filter *f = bzalloc(sizeof(*f));
 	f->context = context;
+	vfx_audio_init(&f->audio);
 
 	obs_enter_graphics();
 	f->effect = vfx_load_effect("bloom.effect");
@@ -156,7 +171,8 @@ static void bloom_render(void *data, gs_effect_t *effect)
 	/* combine */
 	param_tex(e, "image", src);
 	param_tex(e, "bloom", gs_texrender_get_texture(f->tr_a));
-	gs_effect_set_float(gs_effect_get_param_by_name(e, "intensity"), f->intensity);
+	gs_effect_set_float(gs_effect_get_param_by_name(e, "intensity"),
+			    f->intensity * (1.0f + 3.0f * f->ar_amount * f->ar_value));
 	gs_effect_set_vec4(gs_effect_get_param_by_name(e, "tint"), &f->tint);
 	gs_effect_set_float(gs_effect_get_param_by_name(e, "glow_alpha"), f->glow_alpha ? 1.0f : 0.0f);
 
@@ -165,6 +181,13 @@ static void bloom_render(void *data, gs_effect_t *effect)
 	while (gs_effect_loop(e, "Combine"))
 		gs_draw_sprite(src, 0, cx, cy);
 	gs_blend_state_pop();
+}
+
+static void bloom_audio_props(obs_properties_t *g)
+{
+	obs_property_t *p = obs_properties_add_float_slider(g, "ar_amount", obs_module_text("AudioReact.Amount"),
+							    0.0, 200.0, 1.0);
+	obs_property_float_set_suffix(p, "%");
 }
 
 static obs_properties_t *bloom_properties(void *data)
@@ -189,6 +212,7 @@ static obs_properties_t *bloom_properties(void *data)
 	obs_property_list_add_int(p, obs_module_text("Bloom.Quality.High"), 2);
 	obs_property_list_add_int(p, obs_module_text("Bloom.Quality.Normal"), 4);
 	obs_property_list_add_int(p, obs_module_text("Bloom.Quality.Fast"), 8);
+	vfx_audio_add_properties(props, bloom_audio_props);
 	return props;
 }
 
@@ -201,6 +225,8 @@ static void bloom_defaults(obs_data_t *s)
 	obs_data_set_default_int(s, "tint", 0xFFFFFFFF);
 	obs_data_set_default_bool(s, "glow_alpha", true);
 	obs_data_set_default_int(s, "quality", 4);
+	vfx_audio_defaults(s);
+	obs_data_set_default_double(s, "ar_amount", 80.0);
 }
 
 struct obs_source_info myobs_bloom_filter = {
@@ -211,6 +237,7 @@ struct obs_source_info myobs_bloom_filter = {
 	.create = bloom_create,
 	.destroy = bloom_destroy,
 	.update = bloom_update,
+	.video_tick = bloom_tick,
 	.video_render = bloom_render,
 	.get_properties = bloom_properties,
 	.get_defaults = bloom_defaults,

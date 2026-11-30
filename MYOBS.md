@@ -104,6 +104,11 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
 - **myobs-vfx**: 3D Transform, Animate (presets and keyframes), Glitch, VHS/CRT, Pixelate, Bloom,
   Shake / Zoom punch (hotkeys), Custom Shader (hot reload), Audio Visualizer source, and transitions:
   Cube, Flip, Zoom, Move, Page Curl, Shatter.
+- **React to audio** (Shake, Glitch, VHS/CRT, Pixelate, Bloom, 3D Transform): tick "React to audio" in
+  the filter, pick Desktop Audio (your music), a mic or any audio source. Hit on each beat (bass/kick
+  detection) or follow the volume. Shake can shake and/or zoom punch on every beat, wobble and pulse;
+  3D pops toward the camera, tilts and spins; Glitch/VHS burst; Pixelate jumps; Bloom flashes.
+  Test: `python myobs/scripts/audio_react_test.py` (runs a private copy, never touches a running myobs).
 
 ## History
 

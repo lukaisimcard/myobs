@@ -48,7 +48,7 @@ OBS merges stay easy.
 - **3D transforms**: rotate any source in 3D (perspective tilt, flip, orbit) with keyframes. Lets you build floating screens and angled monitors. **done**
 - **3D transitions**: cube spin, page curl, card flip, zoom-through, glass shatter. **done**
 - **Motion blur** for moving sources and transitions. **done**
-- **Shake / zoom punch** on hotkey (great for reactions). **done**
+- **Shake / zoom punch** on hotkey (great for reactions), or on every beat of your music (React to audio, also on Glitch, VHS, Pixelate, Bloom, 3D Transform). **done**
 - **Animated move transitions** built in (sources glide between scenes, like the Move plugin). **done**
 - **Depth of field**: blur background sources based on a chosen layer order.
 - **Parallax backgrounds** that move slightly with the webcam head position.

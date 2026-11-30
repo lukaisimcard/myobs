@@ -5,9 +5,13 @@
  * an optional constant subtle "handheld" sway. The source is re-drawn with a
  * 2D transform inside its own bounds, with automatic overscan so the edges of
  * the source never become visible.
+ *
+ * React to audio: beats of a chosen audio source (music, mic) trigger the shake and/or the
+ * zoom punch, and the level can drive a continuous wobble and zoom pulse.
  */
 
 #include "vfx-common.h"
+#include "vfx-audio.h"
 
 struct shake_filter {
 	obs_source_t *context;
@@ -25,6 +29,12 @@ struct shake_filter {
 	int zoom_easing;
 	float handheld; /* 0..1 */
 	bool overscan;
+
+	/* audio react */
+	struct vfx_audio audio;
+	bool beat_shake, beat_punch;
+	float ar_amount, ar_wobble, ar_pulse, ar_value;
+	float shake_amp, punch_amp;
 
 	/* triggers from the hotkey thread, consumed in tick */
 	volatile bool want_shake, want_punch;
@@ -57,6 +67,13 @@ static void shake_update(void *data, obs_data_t *s)
 	f->zoom_easing = (int)obs_data_get_int(s, "zoom_easing");
 	f->handheld = (float)obs_data_get_double(s, "handheld") / 100.0f;
 	f->overscan = obs_data_get_bool(s, "overscan");
+
+	f->beat_shake = obs_data_get_bool(s, "ar_beat_shake");
+	f->beat_punch = obs_data_get_bool(s, "ar_beat_punch");
+	f->ar_amount = (float)obs_data_get_double(s, "ar_amount") / 100.0f;
+	f->ar_wobble = (float)obs_data_get_double(s, "ar_wobble") / 100.0f;
+	f->ar_pulse = (float)obs_data_get_double(s, "ar_pulse") / 100.0f;
+	vfx_audio_update(&f->audio, s);
 }
 
 static void hk_shake(void *data, obs_hotkey_id id, obs_hotkey_t *hk, bool pressed)
@@ -93,6 +110,8 @@ static void *shake_create(obs_data_t *settings, obs_source_t *context)
 	struct shake_filter *f = bzalloc(sizeof(*f));
 	f->context = context;
 	f->scale = 1.0f;
+	f->shake_amp = f->punch_amp = 1.0f;
+	vfx_audio_init(&f->audio);
 
 	obs_enter_graphics();
 	f->tr_in = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
@@ -116,6 +135,7 @@ static void shake_destroy(void *data)
 	obs_hotkey_unregister(f->hk_shake);
 	obs_hotkey_unregister(f->hk_punch);
 	obs_hotkey_unregister(f->hk_both);
+	vfx_audio_free(&f->audio);
 
 	obs_enter_graphics();
 	gs_texrender_destroy(f->tr_in);
@@ -132,6 +152,19 @@ static float rnd_phase(void)
 static void shake_tick(void *data, float seconds)
 {
 	struct shake_filter *f = data;
+
+	if (f->want_shake || f->want_punch) /* hotkey or button: full strength */
+		f->shake_amp = f->punch_amp = 1.0f;
+
+	const bool beat = vfx_audio_tick(&f->audio, seconds, &f->ar_value);
+	if (beat && f->beat_shake && !f->want_shake) {
+		f->want_shake = true;
+		f->shake_amp = f->ar_amount;
+	}
+	if (beat && f->beat_punch && !f->want_punch) {
+		f->want_punch = true;
+		f->punch_amp = f->ar_amount;
+	}
 
 	if (f->want_shake) {
 		f->want_shake = false;
@@ -159,7 +192,7 @@ static void shake_tick(void *data, float seconds)
 		if (f->shake_t >= dur) {
 			f->shaking = false;
 		} else {
-			const float env = powf(1.0f - f->shake_t / dur, 2.0f);
+			const float env = f->shake_amp * powf(1.0f - f->shake_t / dur, 2.0f);
 			const float t = f->shake_t * f->frequency * tw;
 			ox += f->strength * env * (0.65f * sinf(t + f->phase[0]) + 0.35f * sinf(t * 2.31f + f->phase[1]));
 			oy += f->strength * env *
@@ -181,7 +214,18 @@ static void shake_tick(void *data, float seconds)
 		} else {
 			amount = 1.0f - vfx_ease(f->zoom_easing, (f->punch_t - attack) / (total - attack));
 		}
-		scale *= 1.0f + f->zoom * amount;
+		scale *= 1.0f + f->zoom * f->punch_amp * amount;
+	}
+
+	/* continuous: level (or the beat kick) drives a wobble and a zoom pulse */
+	if (f->ar_value > 0.0f && (f->ar_wobble > 0.0f || f->ar_pulse > 0.0f)) {
+		const float v = f->ar_value;
+		const float t = f->time * f->frequency * tw;
+		const float w = f->ar_wobble * v;
+		ox += f->strength * w * (0.6f * sinf(t * 0.97f + 0.3f) + 0.4f * sinf(t * 2.17f + 1.9f));
+		oy += f->strength * w * (0.6f * sinf(t * 1.21f + 2.2f) + 0.4f * sinf(t * 2.61f + 0.8f));
+		rot += f->rotation * w * sinf(t * 0.83f + 1.3f);
+		scale *= 1.0f + f->zoom * f->ar_pulse * v;
 	}
 
 	if (f->handheld > 0.0f) {
@@ -269,6 +313,19 @@ static bool btn_punch(obs_properties_t *props, obs_property_t *p, void *data)
 	return false;
 }
 
+static void shake_audio_props(obs_properties_t *g)
+{
+	obs_property_t *p;
+	obs_properties_add_bool(g, "ar_beat_shake", obs_module_text("Shake.BeatShake"));
+	obs_properties_add_bool(g, "ar_beat_punch", obs_module_text("Shake.BeatPunch"));
+	p = obs_properties_add_float_slider(g, "ar_amount", obs_module_text("Shake.BeatAmount"), 0.0, 200.0, 1.0);
+	obs_property_float_set_suffix(p, "%");
+	p = obs_properties_add_float_slider(g, "ar_wobble", obs_module_text("Shake.AudioWobble"), 0.0, 100.0, 1.0);
+	obs_property_float_set_suffix(p, "%");
+	p = obs_properties_add_float_slider(g, "ar_pulse", obs_module_text("Shake.AudioPulse"), 0.0, 100.0, 1.0);
+	obs_property_float_set_suffix(p, "%");
+}
+
 static obs_properties_t *shake_properties(void *data)
 {
 	obs_properties_t *props = obs_properties_create();
@@ -302,6 +359,7 @@ static obs_properties_t *shake_properties(void *data)
 	p = obs_properties_add_float_slider(props, "handheld", obs_module_text("Shake.Handheld"), 0.0, 100.0, 1.0);
 	obs_property_float_set_suffix(p, "%");
 	obs_properties_add_bool(props, "overscan", obs_module_text("Shake.Overscan"));
+	vfx_audio_add_properties(props, shake_audio_props);
 	obs_properties_add_text(props, "hotkey_info", obs_module_text("Shake.HotkeyInfo"), OBS_TEXT_INFO);
 	return props;
 }
@@ -318,6 +376,13 @@ static void shake_defaults(obs_data_t *s)
 	obs_data_set_default_int(s, "zoom_easing", VFX_EASE_OUT_CUBIC);
 	obs_data_set_default_double(s, "handheld", 0.0);
 	obs_data_set_default_bool(s, "overscan", true);
+
+	vfx_audio_defaults(s);
+	obs_data_set_default_bool(s, "ar_beat_shake", false);
+	obs_data_set_default_bool(s, "ar_beat_punch", true);
+	obs_data_set_default_double(s, "ar_amount", 60.0);
+	obs_data_set_default_double(s, "ar_wobble", 0.0);
+	obs_data_set_default_double(s, "ar_pulse", 0.0);
 }
 
 struct obs_source_info myobs_shake_filter = {
