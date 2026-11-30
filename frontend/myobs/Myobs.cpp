@@ -7,12 +7,15 @@
 #include <utility/platform.hpp>
 
 #include <util/text-lookup.h>
+#include <util/platform.h>
+#include <util/source-profiler.h>
 
 #include <QAction>
 #include <QApplication>
 #include <QDialog>
 #include <QFile>
 #include <QLabel>
+#include <QImage>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
@@ -181,7 +184,75 @@ void MyobsFirstRun(OBSBasic *main)
 
 /* Dev UI test: MYOBS_UITEST=step,step,... runs steps 1.5 s apart after startup and saves
  * screenshots to MYOBS_UITEST_OUT. Steps: layout:<Preset>, palette:<query>, quickstart,
- * restore, notify, shot:<name>. Used by myobs/scripts/test_ui.ps1, does nothing otherwise. */
+ * restore, notify, shot:<name>, perf:<seconds>. Used by myobs/scripts/test_ui.ps1, does nothing otherwise. */
+static void LogPerfSource(obs_source_t *src, const char *indent)
+{
+	profiler_result_t r = {};
+	if (!source_profiler_fill_result(src, &r) || (!r.render_sum && !r.tick_avg))
+		return;
+	blog(LOG_INFO, "[myobs] perf %s%-28s render cpu %7.3f ms gpu %7.3f ms (sum/frame cpu %7.3f gpu %7.3f) tick %6.3f ms",
+	     indent, obs_source_get_name(src), r.render_avg / 1e6, r.render_gpu_avg / 1e6, r.render_sum / 1e6,
+	     r.render_gpu_sum / 1e6, r.tick_avg / 1e6);
+}
+
+/* Renders the current scene at the base resolution and saves it as <out>/<name>.png (exact
+ * pixels, for before/after comparisons of filters). */
+static void SaveProgram(const QString &path)
+{
+	OBSSourceAutoRelease scene = obs_frontend_get_current_scene();
+	obs_video_info ovi = {};
+	if (!scene || !obs_get_video_info(&ovi))
+		return;
+	const uint32_t cx = ovi.base_width, cy = ovi.base_height;
+	QImage img(cx, cy, QImage::Format_RGBA8888);
+	bool ok = false;
+	obs_enter_graphics();
+	gs_texrender_t *tr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	gs_stagesurf_t *stage = gs_stagesurface_create(cx, cy, GS_RGBA);
+	if (gs_texrender_begin(tr, cx, cy)) {
+		vec4 clear;
+		vec4_zero(&clear);
+		gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+		gs_ortho(0.0f, (float)cx, 0.0f, (float)cy, -100.0f, 100.0f);
+		gs_blend_state_push();
+		gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+		obs_source_video_render(scene);
+		gs_blend_state_pop();
+		gs_texrender_end(tr);
+		gs_stage_texture(stage, gs_texrender_get_texture(tr));
+		uint8_t *data;
+		uint32_t linesize;
+		if (gs_stagesurface_map(stage, &data, &linesize)) {
+			for (uint32_t y = 0; y < cy; y++)
+				memcpy(img.scanLine(y), data + (size_t)y * linesize, (size_t)cx * 4);
+			gs_stagesurface_unmap(stage);
+			ok = true;
+		}
+	}
+	gs_stagesurface_destroy(stage);
+	gs_texrender_destroy(tr);
+	obs_leave_graphics();
+	ok = ok && img.save(path);
+	blog(LOG_INFO, "[myobs] uitest program %s: %s", path.toUtf8().constData(), ok ? "saved" : "FAILED");
+}
+
+static void LogPerf(os_cpu_usage_info_t *cpu)
+{
+	blog(LOG_INFO, "[myobs] perf frame %.3f ms, process cpu %.1f%%, lagged %u/%u",
+	     obs_get_average_frame_time_ns() / 1e6, cpu ? os_cpu_usage_info_query(cpu) : -1.0,
+	     obs_get_lagged_frames(), obs_get_total_frames());
+	auto each = [](void *, obs_source_t *src) {
+		LogPerfSource(src, "");
+		obs_source_enum_filters(
+			src, [](obs_source_t *, obs_source_t *f, void *) { LogPerfSource(f, "  filter "); }, nullptr);
+		return true;
+	};
+	obs_enum_scenes(each, nullptr);
+	obs_enum_sources(each, nullptr);
+	if (cpu)
+		os_cpu_usage_info_destroy(cpu);
+}
+
 static QWidget *FindTop(const char *objectName)
 {
 	for (QWidget *w : QApplication::topLevelWidgets())
@@ -450,5 +521,19 @@ void MyobsUiTest(OBSBasic *main)
 			at(0, [main, shot, arg]() { shot(main, arg); });
 		}
 		t += 1500;
+		} else if (name == "perf") {
+			/* perf:<seconds> logs per source / filter CPU and GPU render time (libobs source
+			 * profiler, includes the sources below a filter) and the process CPU use */
+			int secs = arg.isEmpty() ? 8 : arg.toInt();
+			auto cpu = make_shared<os_cpu_usage_info_t *>(nullptr);
+			at(0, [cpu]() {
+				source_profiler_enable(true);
+				source_profiler_gpu_enable(true);
+				*cpu = os_cpu_usage_info_start();
+			});
+			at(secs * 1000, [cpu]() { LogPerf(*cpu); });
+			t += secs * 1000;
+		} else if (name == "program") {
+			at(0, [out, arg]() { SaveProgram(out + "/" + (arg.isEmpty() ? QString("program") : arg) + ".png"); });
 	}
 }
