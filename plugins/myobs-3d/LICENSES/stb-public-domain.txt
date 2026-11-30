@@ -1,0 +1,2 @@
+stb_image.h v2.30 by Sean Barrett, https://github.com/nothings/stb
+Dual-licensed: public domain (Unlicense) or MIT. See the end of deps/stb/stb_image.h.
