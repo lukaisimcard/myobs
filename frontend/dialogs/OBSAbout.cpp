@@ -4,6 +4,7 @@
 #include <utility/RemoteTextThread.hpp>
 
 #include <qt-wrappers.hpp>
+#include <myobs/MyobsVersion.hpp>
 
 #include <json11.hpp>
 
@@ -29,7 +30,7 @@ OBSAbout::OBSAbout(QWidget *parent) : QDialog(parent), ui(new Ui::OBSAbout)
 
 	QString ver = obs_get_version_string();
 
-	ui->version->setText(ver + bitness);
+	ui->version->setText("myobs " MYOBS_VERSION " (OBS " + ver + ")" + bitness); /* myobs */
 
 	ui->contribute->setText(QTStr("About.Contribute"));
 

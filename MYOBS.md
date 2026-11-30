@@ -56,7 +56,8 @@ git merge upstream/master
 |---|---|---|
 | `cmake/windows/architecture.cmake` | Pass toolset and VS instance to the 32-bit helper sub-build | Lets it use the portable VS Build Tools in `tools\vs` |
 | `.gitignore` | Allow `myobs/` and `MYOBS.md` | Track myobs files |
-| `frontend/widgets/OBSBasic.cpp` | Title bar shows `myobs <release>` (latest git tag, e.g. `myobs 33.0.1`), then portable mode, profile and scenes | Own name |
+| `frontend/widgets/OBSBasic.cpp` | Title bar shows `myobs <MYOBS_VERSION>` (`frontend/myobs/MyobsVersion.hpp`), then portable mode, profile and scenes | Own name and version |
+| `frontend/dialogs/OBSAbout.cpp` | About shows `myobs <MYOBS_VERSION> (OBS <version>)` | Own version |
 | `frontend/widgets/OBSBasic_SysTray.cpp` | Tray tooltip and notifications say `myobs` | Own name |
 | `frontend/cmake/windows/obs.rc.in` | Exe FileDescription and ProductName are `myobs` | Own name in Task Manager and file properties |
 | `frontend/data/themes/Yami_myobs.ovt` (new) | myobs theme: Yami variant with neutral greys, teal accent, rounder corners, underlined dock titles, red live buttons | Own look, still OBS-like. Pick another in Settings > Appearance |
@@ -199,6 +200,15 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
   filter on any source. All 60 ntsc-rs settings, load/save ntsc-rs preset JSON files, 6 built-in presets,
   processing resolution 240p..native (480p default: about 7-10 ms/frame on 1080p, async, drops instead of stalling).
   Needs cargo to build (Rust wrapper crate in ntsc-ffi). Test: `python plugins/myobs-ntsc/test/ntsc_test_setup.py`.
+
+- **Auto updater** (MyobsUpdater.cpp, version in MyobsVersion.hpp): 20 s after startup, at most once a day, never in Game Mode or
+  while streaming/recording, checks GitHub releases of lukaisimcard/myobs. Newer tag: status bar button + dialog with the release
+  notes (Update now / Later / Skip this version). Update now downloads `myobs-<ver>-windows-x64.zip` (sha256 checked if the
+  `.sha256` asset exists), extracts it to %TEMP%\myobs-update and runs a PowerShell script that waits for myobs to exit, copies the
+  files over the install (config/ kept) and restarts it. Help > Check for Updates..., Tools > myobs Updates (auto check on/off).
+  The stock OBS updater and its menu items are off. Test: `python myobs/scripts/updater_fixture.py` (fake v9.9.9 JSON + zip) via `MYOBS_UPDATE_URL`
+  (file:// or http), `MYOBS_UPDATE_DELAY`, `MYOBS_UPDATE_SHOT`, `MYOBS_UPDATE_DRYRUN=1`, `MYOBS_UPDATE_AUTOINSTALL=1`.
+  Release: bump `MYOBS_VERSION`, build, `python myobs/scripts/package_release.py <ver>`, upload zip + .sha256 to tag `v<ver>`.
 
 ## History
 

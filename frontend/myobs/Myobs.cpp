@@ -2,6 +2,7 @@
 #include "Myobs.hpp"
 #include "MyobsCategories.hpp"
 #include "MyobsThemeEditor.hpp"
+#include "MyobsUpdater.hpp"
 
 #include <obs-frontend-api.h>
 
@@ -182,6 +183,7 @@ void MyobsInit(OBSBasic *main)
 	InitCategories(main); /* MyobsCategories.cpp: dev test only, menus hook in directly */
 	InitThemeEditor(main); /* MyobsThemeEditor.cpp: Tools > Theme Editor..., Settings button */
 	Init3DPreviewNav(main); /* Myobs3DPreviewNav.cpp: Alt+drag 3D camera in the preview */
+	InitUpdater(main); /* MyobsUpdater.cpp: GitHub release updates, stock OBS updater off */
 	MyobsUiTest(main);
 }
 

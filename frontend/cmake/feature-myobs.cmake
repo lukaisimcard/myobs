@@ -35,4 +35,7 @@ target_sources(
     myobs/MyobsTheme.cpp
     myobs/MyobsThemeEditor.cpp
     myobs/MyobsThemeEditor.hpp
+    myobs/MyobsUpdater.cpp
+    myobs/MyobsUpdater.hpp
+    myobs/MyobsVersion.hpp
 )
