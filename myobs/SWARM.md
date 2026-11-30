@@ -32,8 +32,12 @@ runs myobs, the copy into rundir may fail because the DLL is locked. That is fin
 `build_x64\plugins\<plugin>\RelWithDebInfo` is fresh (compile and link succeeded).
 
 New plugin folder: add exactly one line `add_core_module(<plugin>)` after `add_core_module(myobs-vfx)` in
-`plugins/CMakeLists.txt` with an exact-match edit (nothing else), then run
-`myobs\scripts\with_lock.bat myobs\scripts\build_target.bat <plugin>` (cmake reconfigures itself).
+`plugins/CMakeLists.txt` with an exact-match edit (nothing else). Then, through the lock: run
+`cmake --preset windows-x64 -T v143` once (else build_target fails with MSB1009 for the new target),
+build `libobs-core-modules` then `libobs` (the core module allowlist lives in obs.dll; private_run copies
+the fresh obs.dll), then your plugin.
+
+New work is handed out by DM. Do not add todos to your lane (that spawns duplicate workers).
 
 ## Building and testing (old way, only when the user's myobs is closed)
 

@@ -126,6 +126,10 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
 - **Scale to Sound** and **Mouse Zoom** (Zoominator-style: follow the cursor, zoom on hotkey or click).
 - **Shake handheld sway**: style (smooth, handheld, nervous, walking), side/up-down/roll, speed, tremor,
   breathing zoom, step bob, camera weight.
+- **Control docks** (frontend/myobs): Downstream Keyer (overlay scenes on air over every scene, show/hide hotkeys, fade),
+  Scene Notes (rich text per scene), Auto Scene Switcher (rules: window, idle, time, audio level, media end).
+- **Source Record** filter (plugins/myobs-record): records one source to its own file (own encoder at the
+  source size, with audio), follows the main recording or a hotkey.
 - **NTSC / VHS (ntsc-rs)** (plugins/myobs-ntsc): the real ntsc-rs engine (pinned 8cfc510, MIT/ISC/Apache) live as a
   filter on any source. All 60 ntsc-rs settings, load/save ntsc-rs preset JSON files, 6 built-in presets,
   processing resolution 240p..native (480p default: about 7-10 ms/frame on 1080p, async, drops instead of stalling).

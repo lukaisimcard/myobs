@@ -89,9 +89,9 @@ OBS merges stay easy.
 | Stroke Glow Shadow | Stroke, Glow, Shadow (audio react) | in progress |
 | Scene as Transition | Scene Transition | in progress |
 | Time Warp Scan | Time Warp Scan filter | in progress |
-| Downstream Keyer | Downstream Keyer dock | in progress |
-| Scene Notes Dock | Scene Notes dock | in progress |
-| Advanced Scene Switcher | Auto Scene Switcher dock | in progress |
-| Source Record | Source Record filter | in progress |
+| Downstream Keyer | Downstream Keyer dock | **done** |
+| Scene Notes Dock | Scene Notes dock | **done** |
+| Advanced Scene Switcher | Auto Scene Switcher dock | **done** |
+| Source Record | Source Record filter | **done** |
 | ntsc-rs (not a forum plugin) | NTSC / VHS live filter on the real ntsc-rs engine | **done** |
 | Aitum Vertical | Vertical canvas | planned |
