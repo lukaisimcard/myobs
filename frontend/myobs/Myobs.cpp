@@ -1,6 +1,7 @@
 /* myobs: entry points and shared helpers for the myobs frontend features. */
 #include "Myobs.hpp"
 #include "MyobsCategories.hpp"
+#include "MyobsThemeEditor.hpp"
 
 #include <obs-frontend-api.h>
 
@@ -174,6 +175,7 @@ void MyobsInit(OBSBasic *main)
 	InitChapters(main);
 	MyobsControlInit(main); /* MyobsControl.cpp: Downstream Keyer, Scene Notes, Auto Scene Switcher */
 	InitCategories(main); /* MyobsCategories.cpp: dev test only, menus hook in directly */
+	InitThemeEditor(main); /* MyobsThemeEditor.cpp: Tools > Theme Editor..., Settings button */
 	MyobsUiTest(main);
 }
 

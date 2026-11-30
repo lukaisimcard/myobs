@@ -31,4 +31,6 @@ target_sources(
     myobs/MyobsTalk.cpp
     myobs/MyobsTemplates.cpp
     myobs/MyobsTheme.cpp
+    myobs/MyobsThemeEditor.cpp
+    myobs/MyobsThemeEditor.hpp
 )

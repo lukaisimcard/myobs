@@ -67,6 +67,7 @@ class OBSApp : public QApplication {
 	Q_OBJECT
 
 	friend class OBS::NativeEventFilter;
+	friend class MyobsThemeBridge; /* myobs Theme Editor registers user themes */
 
 private:
 	QUuid appLaunchUUID_;
