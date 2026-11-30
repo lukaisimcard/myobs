@@ -126,6 +126,9 @@ void vfx_draw_sprite_3d(gs_texture_t *tex, uint32_t cx, uint32_t cy, uint32_t pa
 	/* gs_matrix_* calls apply to the vertex in reverse order (last call first) */
 	gs_matrix_push();
 	gs_matrix_identity();
+	/* the D3D11 device negates view Z (right-handed); flip it back so +Z points away from
+	 * the camera, which is what the perspective math here assumes */
+	gs_matrix_scale3f(1.0f, 1.0f, -1.0f);
 	gs_matrix_translate3f(xf->x, xf->y, d + xf->z);
 	gs_matrix_rotaa4f(0.0f, 1.0f, 0.0f, VFX_RAD(xf->yaw));
 	gs_matrix_rotaa4f(1.0f, 0.0f, 0.0f, VFX_RAD(xf->pitch));

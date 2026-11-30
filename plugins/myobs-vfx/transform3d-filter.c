@@ -152,11 +152,6 @@ static void t3d_render(void *data, gs_effect_t *effect)
 	xf.y = f->pos_y * (float)f->out_cy;
 	xf.z = f->pos_z * d;
 
-	static int dbg = 0;
-	if ((dbg++ % 120) == 0)
-		blog(LOG_INFO, "[t3d-debug] cx=%u cy=%u out=%ux%u d=%f yaw=%f pitch=%f scale=%f facing=%d tex=%p", f->cx,
-		     f->cy, f->out_cx, f->out_cy, d, xf.yaw, xf.pitch, xf.scale, vfx_xform_facing(&xf, d), tex);
-
 	if (f->backface || vfx_xform_facing(&xf, d)) {
 		gs_effect_t *def = obs_get_base_effect(OBS_EFFECT_DEFAULT);
 		const enum gs_cull_mode cull = gs_get_cull_mode();
