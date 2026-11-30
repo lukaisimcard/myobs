@@ -27,6 +27,11 @@ target_sources(
     timewarp-filter.c
     advmask-filter.c
     audio-visualizer.c
+    vfx3d-common.c
+    vfx3d-common.h
+    shapes3d-filter.c
+    depth3d-filter.c
+    holo3d-filter.c
 )
 
 target_link_libraries(myobs-vfx PRIVATE OBS::libobs $<$<PLATFORM_ID:Windows>:OBS::w32-pthreads>)

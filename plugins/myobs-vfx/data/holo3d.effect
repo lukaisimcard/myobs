@@ -1,0 +1,152 @@
+/*
+ * myobs VFX Hologram: tinted see-through hologram with scanlines, a moving scan band,
+ * flicker, glitch slices, chromatic split, edge glow and grain. Drawn on a 3D quad.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float2 texel = {0.0005, 0.0009};
+uniform float2 size = {1920.0, 1080.0};
+uniform float time = 0.0;
+uniform float4 tint = {0.2, 0.7, 1.0, 1.0};
+uniform float4 edge_color = {0.6, 0.9, 1.0, 1.0};
+uniform float color_keep = 0.15;
+uniform float brightness = 1.2;
+uniform float opacity = 0.85;
+uniform float luma_alpha = 0.6;
+uniform float additive = 0.5;
+uniform float line_spacing = 4.0;
+uniform float line_strength = 0.5;
+uniform float line_speed = 20.0;
+uniform float band_strength = 0.5;
+uniform float band_speed = 0.25;
+uniform float flicker = 0.15;
+uniform float glitch = 0.2;
+uniform float glitch_shift = 0.05;
+uniform float glitch_rate = 8.0;
+uniform float chroma = 4.0;
+uniform float edge_glow = 1.0;
+uniform float edge_width = 1.5;
+uniform float grain = 0.08;
+uniform float border_fade = 0.04;
+uniform float pixelate = 0.0;
+
+sampler_state lin {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+float hash1(float n)
+{
+	return frac(sin(n * 12.9898) * 43758.5453);
+}
+
+float hash2(float2 p)
+{
+	return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+}
+
+VertData VSDefault(VertData v_in)
+{
+	VertData o;
+	o.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	o.uv = v_in.uv;
+	return o;
+}
+
+float4 src(float2 uv)
+{
+	float4 c = image.Sample(lin, uv);
+	return c;
+}
+
+float luma(float4 c)
+{
+	float3 rgb = c.a > 0.001 ? c.rgb / c.a : c.rgb;
+	return dot(rgb, float3(0.299, 0.587, 0.114));
+}
+
+float4 PSHolo(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	if (pixelate > 1.0) {
+		float2 cell = pixelate / size;
+		uv = (floor(uv / cell) + 0.5) * cell;
+	}
+
+	/* glitch: random horizontal slices jump sideways for a moment */
+	float tick = floor(time * glitch_rate);
+	float band = floor(uv.y * 24.0 + hash1(tick) * 7.0);
+	float g = hash2(float2(band, tick));
+	float on = step(1.0 - glitch * 0.5, g);
+	float shift = (hash2(float2(band * 1.7, tick + 3.0)) - 0.5) * glitch_shift * on;
+	float big = step(1.0 - glitch * 0.08, hash1(tick * 0.37 + 5.0));
+	shift += big * (hash1(tick + 9.0) - 0.5) * glitch_shift * 0.5;
+	uv.x += shift;
+
+	/* chromatic split, stronger while glitching */
+	float2 ca = float2(chroma * (1.0 + on * 3.0), 0.0) * texel;
+	float4 cr = src(uv + ca), cg = src(uv), cb = src(uv - ca);
+	float a = max(cg.a, max(cr.a, cb.a));
+	float3 rgb = float3(luma(cr), luma(cg), luma(cb));
+	float l = luma(cg);
+
+	float3 holo = tint.rgb * lerp(float3(l, l, l), rgb, 0.65) * brightness;
+	float3 orig = cg.a > 0.001 ? cg.rgb / cg.a : cg.rgb;
+	holo = lerp(holo, orig * lerp(float3(1.0, 1.0, 1.0), tint.rgb, 0.3), color_keep);
+
+	/* edge glow from alpha and luma edges */
+	float2 e = texel * edge_width;
+	float ax = src(uv + float2(e.x, 0.0)).a - src(uv - float2(e.x, 0.0)).a;
+	float ay = src(uv + float2(0.0, e.y)).a - src(uv - float2(0.0, e.y)).a;
+	float lx = luma(src(uv + float2(e.x, 0.0))) - luma(src(uv - float2(e.x, 0.0)));
+	float ly = luma(src(uv + float2(0.0, e.y))) - luma(src(uv - float2(0.0, e.y)));
+	float edge = saturate(length(float2(ax, ay)) * 1.5 + length(float2(lx, ly)) * 1.2);
+	float halo = 0.0;
+	if (edge_glow > 0.0) {
+		/* soft outer glow around cut-out people */
+		float s = 0.0;
+		s += src(uv + float2(e.x * 4.0, 0.0)).a + src(uv - float2(e.x * 4.0, 0.0)).a;
+		s += src(uv + float2(0.0, e.y * 4.0)).a + src(uv - float2(0.0, e.y * 4.0)).a;
+		halo = saturate(s * 0.25 - a) * edge_glow;
+	}
+
+	/* scanlines and the moving bright band */
+	float y = v_in.uv.y * size.y;
+	float sl = 0.5 + 0.5 * sin((y / max(line_spacing, 1.0) - time * line_speed) * 6.2831853);
+	float lines = lerp(1.0, sl, line_strength);
+	float bp = frac(v_in.uv.y - time * band_speed);
+	float bandv = exp(-pow((bp - 0.5) * 12.0, 2.0)) * band_strength;
+
+	/* flicker */
+	float fl = 1.0 - flicker * (0.5 + 0.5 * sin(time * 53.0)) * hash1(floor(time * 24.0));
+	float n = (hash2(v_in.uv * size + frac(time) * 100.0) - 0.5) * grain;
+
+	float3 c = holo * lines * fl + tint.rgb * bandv + edge_color.rgb * edge * edge_glow + n;
+	c += edge_color.rgb * halo;
+
+	/* border fade so the quad edges look projected */
+	float2 bd = min(v_in.uv, 1.0 - v_in.uv);
+	float bf = saturate(min(bd.x, bd.y) / max(border_fade, 1e-4));
+
+	float alpha = a * lerp(1.0, saturate(l * 1.6 + edge), luma_alpha) * opacity * fl * bf;
+	alpha = saturate(alpha + halo * 0.6 * opacity * bf);
+	c = max(c, 0.0);
+	/* premultiplied; additive part leaves the alpha lower so the background shows through */
+	return float4(c * alpha, alpha * (1.0 - additive));
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSHolo(v_in);
+	}
+}

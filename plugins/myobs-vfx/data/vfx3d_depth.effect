@@ -1,0 +1,84 @@
+/* myobs VFX 3D: fake depth map (luma / alpha mask), box downsample and separable blur */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float2 texel = {0.001, 0.001};
+uniform int dsource = 2;
+uniform float contrast = 1.0;
+uniform float bias = 0.0;
+uniform float invert = 0.0;
+
+sampler_state lin {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData o;
+	o.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	o.uv = v_in.uv;
+	return o;
+}
+
+float4 PSExtract(VertData v) : TARGET
+{
+	float4 c = float4(0.0, 0.0, 0.0, 0.0);
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++)
+			c += image.Sample(lin, v.uv + float2(x, y) * texel * 1.5);
+	}
+	c /= 9.0;
+	float a = c.a;
+	float3 rgb = a > 0.001 ? c.rgb / a : float3(0.0, 0.0, 0.0);
+	float l = dot(rgb, float3(0.299, 0.587, 0.114));
+	float2 q = v.uv - 0.5;
+	float center = saturate(1.0 - length(q * float2(1.2, 1.0)) * 1.4);
+	float d;
+	if (dsource == 0)
+		d = l;
+	else if (dsource == 1)
+		d = a;
+	else if (dsource == 2)
+		d = a * (0.55 + 0.45 * l);
+	else
+		d = center * (0.35 + 0.65 * a);
+	d = saturate((d - 0.5) * contrast + 0.5 + bias);
+	d = lerp(d, 1.0 - d, invert);
+	return float4(d, d, d, 1.0);
+}
+
+float4 PSBlur(VertData v) : TARGET
+{
+	float s = image.Sample(lin, v.uv).r * 0.227;
+	s += (image.Sample(lin, v.uv + texel).r + image.Sample(lin, v.uv - texel).r) * 0.194;
+	s += (image.Sample(lin, v.uv + texel * 2.0).r + image.Sample(lin, v.uv - texel * 2.0).r) * 0.121;
+	s += (image.Sample(lin, v.uv + texel * 3.0).r + image.Sample(lin, v.uv - texel * 3.0).r) * 0.054;
+	s += (image.Sample(lin, v.uv + texel * 4.0).r + image.Sample(lin, v.uv - texel * 4.0).r) * 0.016;
+	s /= 0.995;
+	return float4(s, s, s, 1.0);
+}
+
+technique Extract
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSExtract(v);
+	}
+}
+
+technique Blur
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBlur(v);
+	}
+}

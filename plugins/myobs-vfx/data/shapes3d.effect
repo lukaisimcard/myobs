@@ -1,0 +1,256 @@
+/*
+ * myobs VFX 3D Shapes: maps the source onto a mesh built in the vertex shader from a uv grid
+ * (plane, bent plane, page curl, wave flag, ripple, cube, 6 tile cube, sphere, cylinder,
+ * torus), lit with a directional light (ambient, diffuse, specular, rim) and optionally
+ * mirrored into a fading reflection floor.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float4x4 Model;
+uniform float4x4 ViewRot;
+
+uniform int shape = 4;
+uniform float2 size = {1920.0, 1080.0}; /* plane size in pixels */
+uniform float time = 0.0;
+uniform float wrap = 2.0;
+uniform float bend = 0.0;
+uniform float bend_v = 0.0;
+uniform float curl = 0.5;
+uniform float curl_radius = 0.08;
+uniform float curl_angle = 0.35;
+uniform float wave_amp = 0.06;
+uniform float wave_freq = 1.5;
+uniform float wave_speed = 3.0;
+uniform float torus_ratio = 0.35;
+uniform float box_aspect = 1.0;
+
+uniform float3 light_dir = {0.4, -0.5, -0.75};
+uniform float4 light_color = {1.0, 1.0, 1.0, 1.0};
+uniform float4 rim_color = {0.4, 0.6, 1.0, 1.0};
+uniform float ambient = 0.35;
+uniform float diffuse = 0.8;
+uniform float specular = 0.4;
+uniform float shininess = 32.0;
+uniform float rim = 0.0;
+uniform float back_shade = 0.6;
+uniform float lighting = 1.0;
+uniform float cam_dist = 1300.0;
+
+uniform float refl = 0.0;
+uniform float floor_y = 600.0;
+uniform float refl_opacity = 0.35;
+uniform float refl_fade = 300.0;
+uniform float opacity = 1.0;
+
+sampler_state wrap_sampler {
+	Filter   = Anisotropy;
+	MaxAnisotropy = 8;
+	AddressU = Mirror;
+	AddressV = Clamp;
+};
+
+sampler_state clamp_sampler {
+	Filter   = Anisotropy;
+	MaxAnisotropy = 8;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertIn {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+struct VertOut {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+	float3 wpos : TEXCOORD1;
+	float3 nrm : TEXCOORD2;
+	float hfloor : TEXCOORD3;
+};
+
+#define PI 3.14159265
+
+float3 rot2(float3 p, float a)
+{
+	float c = cos(a), s = sin(a);
+	return float3(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
+}
+
+float3 shape_pos(float2 uv, float face)
+{
+	float W = size.x, H = size.y;
+	float3 p = float3((uv.x - 0.5) * W, (uv.y - 0.5) * H, 0.0);
+
+	if (shape == 1) {
+		/* bent plane: horizontal and vertical cylindrical bend (edges go away) */
+		if (abs(bend) > 0.001) {
+			float ang = bend * PI;
+			float R = W / ang;
+			float th = (uv.x - 0.5) * ang;
+			p.x = R * sin(th);
+			p.z = R * (1.0 - cos(th));
+		}
+		if (abs(bend_v) > 0.001) {
+			float ang = bend_v * PI;
+			float R = H / ang;
+			float th = (uv.y - 0.5) * ang;
+			float zz = p.z;
+			p.y = (R - zz) * sin(th);
+			p.z = R - (R - zz) * cos(th);
+		}
+	} else if (shape == 2) {
+		/* page curl: everything past the moving line wraps around a cylinder toward the camera */
+		float diag = length(float2(W, H));
+		float r = curl_radius * H;
+		float3 q = rot2(p, -curl_angle);
+		float x0 = lerp(diag * 0.5, -diag * 0.5 - PI * r, curl);
+		float s = q.x - x0;
+		if (s > 0.0) {
+			if (s < PI * r) {
+				q.x = x0 + r * sin(s / r);
+				q.z = -r * (1.0 - cos(s / r));
+			} else {
+				q.x = x0 - (s - PI * r);
+				q.z = -2.0 * r;
+			}
+		}
+		p = rot2(q, curl_angle);
+	} else if (shape == 3) {
+		/* wave flag, pole on the left edge */
+		float k = wave_freq * 2.0 * PI;
+		float w = pow(uv.x, 0.8);
+		p.z = wave_amp * W * w * (sin(k * uv.x - time * wave_speed + uv.y * 1.3) +
+					    0.35 * sin(k * 2.1 * uv.x - time * wave_speed * 1.7 + uv.y * 2.0));
+		p.y += wave_amp * H * 0.4 * w * sin(k * 0.5 * uv.x - time * wave_speed * 0.6);
+	} else if (shape == 9) {
+		/* ripple pool */
+		float2 c = (uv - 0.5) * float2(W / H, 1.0);
+		float r = length(c);
+		p.z = -wave_amp * H * sin(r * wave_freq * 12.0 - time * wave_speed) * exp(-r * 1.5);
+	} else if (shape == 4 || shape == 5) {
+		float S = H * 0.62;
+		float hx = S * 0.5 * box_aspect, hy = S * 0.5, hz = S * 0.5 * box_aspect;
+		float lx = (uv.x - 0.5) * 2.0, ly = (uv.y - 0.5) * 2.0;
+		if (face < 0.5)
+			p = float3(lx * hx, ly * hy, -hz);
+		else if (face < 1.5)
+			p = float3(hx, ly * hy, lx * hz);
+		else if (face < 2.5)
+			p = float3(-lx * hx, ly * hy, hz);
+		else if (face < 3.5)
+			p = float3(-hx, ly * hy, -lx * hz);
+		else if (face < 4.5)
+			p = float3(lx * hx, -hy, -ly * hz);
+		else
+			p = float3(lx * hx, hy, ly * hz);
+	} else if (shape == 6) {
+		float R = H * 0.45;
+		float lon = (uv.x - 0.5) * 2.0 * PI;
+		float lat = (uv.y - 0.5) * PI;
+		p = R * float3(sin(lon) * cos(lat), sin(lat), -cos(lon) * cos(lat));
+	} else if (shape == 7) {
+		float R = H * 0.36;
+		float lon = (uv.x - 0.5) * 2.0 * PI;
+		p = float3(R * sin(lon), (uv.y - 0.5) * H * 0.85, -R * cos(lon));
+	} else if (shape == 8) {
+		float R = H * 0.34, r = H * 0.34 * torus_ratio;
+		float lon = (uv.x - 0.5) * 2.0 * PI;
+		float phi = (uv.y - 0.5) * 2.0 * PI;
+		float rr = R + r * cos(phi);
+		p = float3(rr * sin(lon), r * sin(phi), -rr * cos(lon));
+	}
+	return p;
+}
+
+float2 shape_uv(float2 uv, float face)
+{
+	if (shape == 5) {
+		float tx = fmod(face, 3.0), ty = floor(face / 3.0);
+		return (float2(tx, ty) + uv) / float2(3.0, 2.0);
+	}
+	if (shape >= 6)
+		return float2(0.5 + (uv.x - 0.5) * wrap, uv.y);
+	return uv;
+}
+
+VertOut VSShape(VertIn v)
+{
+	VertOut o;
+	float2 uv = v.pos.xy;
+	float face = v.pos.z;
+	float3 p = shape_pos(uv, face);
+	float3 n;
+	if (shape == 6) {
+		n = normalize(p + float3(0.0, 0.0, 0.0001));
+	} else {
+		float e = 1.0 / 512.0;
+		float2 du = float2(uv.x < 0.5 ? e : -e, 0.0);
+		float2 dv = float2(0.0, uv.y < 0.5 ? e : -e);
+		float3 a = (shape_pos(uv + du, face) - p) * sign(du.x);
+		float3 b = (shape_pos(uv + dv, face) - p) * sign(dv.y);
+		n = -normalize(cross(a, b) + float3(0.0, 0.0, 1e-6));
+	}
+
+	float3 w = mul(float4(p, 1.0), Model).xyz;
+	float3 wn = normalize(mul(float4(n, 0.0), Model).xyz);
+	float hf = 0.0;
+	if (refl > 0.5) {
+		hf = w.y - floor_y;
+		w.y = 2.0 * floor_y - w.y;
+		wn.y = -wn.y;
+		hf = w.y - floor_y;
+	}
+	float3 c = mul(float4(w, 1.0), ViewRot).xyz;
+	float3 cn = mul(float4(wn, 0.0), ViewRot).xyz;
+
+	o.pos = mul(float4(c, 1.0), ViewProj);
+	o.uv = shape_uv(uv, face);
+	o.wpos = c;
+	o.nrm = cn;
+	o.hfloor = hf;
+	return o;
+}
+
+float4 shade(VertOut v, float4 tex)
+{
+	float3 n = normalize(v.nrm);
+	float3 V = normalize(float3(0.0, 0.0, -cam_dist) - v.wpos);
+	float back = 1.0;
+	if (dot(n, V) < 0.0) {
+		n = -n;
+		back = back_shade;
+	}
+	float3 L = normalize(light_dir);
+	float diff = max(dot(n, L), 0.0);
+	float3 Hh = normalize(L + V);
+	float spec = pow(max(dot(n, Hh), 0.0), shininess) * specular;
+	float rimv = pow(1.0 - saturate(dot(n, V)), 3.0) * rim;
+	float3 lit = tex.rgb * (ambient + diffuse * diff * light_color.rgb) +
+		     (spec * light_color.rgb + rimv * rim_color.rgb) * tex.a;
+	float3 rgb = lerp(tex.rgb, lit, lighting) * back;
+	return float4(rgb, tex.a);
+}
+
+float4 PSShape(VertOut v) : TARGET
+{
+	float4 tex = shape >= 6 ? image.Sample(wrap_sampler, v.uv) : image.Sample(clamp_sampler, v.uv);
+	clip(tex.a - 0.01);
+	float4 c = shade(v, tex);
+	float a = opacity;
+	if (refl > 0.5) {
+		clip(v.hfloor + 0.5);
+		a *= refl_opacity * saturate(1.0 - v.hfloor / max(refl_fade, 1.0));
+	}
+	return c * a;
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSShape(v);
+		pixel_shader  = PSShape(v);
+	}
+}

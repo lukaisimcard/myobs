@@ -31,6 +31,9 @@ extern struct obs_source_info myobs_sgs_filter;
 extern struct obs_source_info myobs_scene_transition;
 extern struct obs_source_info myobs_timewarp_filter;
 extern struct obs_source_info myobs_advmask_filter;
+extern struct obs_source_info myobs_shapes3d_filter;
+extern struct obs_source_info myobs_depth3d_filter;
+extern struct obs_source_info myobs_holo3d_filter;
 
 bool obs_module_load(void)
 {
@@ -57,5 +60,8 @@ bool obs_module_load(void)
 	obs_register_source(&myobs_scene_transition);
 	obs_register_source(&myobs_timewarp_filter);
 	obs_register_source(&myobs_advmask_filter);
+	obs_register_source(&myobs_shapes3d_filter);
+	obs_register_source(&myobs_depth3d_filter);
+	obs_register_source(&myobs_holo3d_filter);
 	return true;
 }

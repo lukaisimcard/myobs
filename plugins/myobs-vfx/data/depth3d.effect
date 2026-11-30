@@ -1,0 +1,336 @@
+/*
+ * myobs VFX Depth 2.5D: fake depth (from data/vfx3d_depth.effect) turned into 3D:
+ *  Parallax  - full-screen "3D photo" parallax with occlusion (ray march through the depth map)
+ *  Relief    - uv grid displaced toward the camera, lit, with modes solid / wire grid /
+ *              scanlines / depth contours (hologram looks)
+ *  Pillars   - one box per cell extruded by the depth (pin art), or floating voxels
+ *  Points    - point cloud of round sprites
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d depth_tex;
+uniform float4x4 Model;
+uniform float4x4 ViewRot;
+
+uniform float2 size = {1920.0, 1080.0};
+uniform float2 dtexel = {0.002, 0.002};
+uniform float strength = 300.0;
+uniform float focus = 0.5;
+uniform int style = 0;
+uniform float2 cells = {80.0, 45.0};
+uniform float gap = 0.1;
+uniform float voxel = 0.0;
+uniform float point_size = 4.0;
+uniform float edge_cut = 1.0;
+uniform float alpha_cut = 0.1;
+uniform float time = 0.0;
+
+uniform float4 tint = {0.3, 0.8, 1.0, 1.0};
+uniform float color_mix = 0.5;
+uniform float line_count = 80.0;
+uniform float line_width = 1.0;
+uniform float glow = 0.5;
+uniform float fill = 0.1;
+uniform float scan_speed = 0.0;
+
+uniform float3 light_dir = {0.4, -0.5, -0.75};
+uniform float ambient = 0.55;
+uniform float diffuse = 0.6;
+uniform float specular = 0.2;
+uniform float lighting = 1.0;
+uniform float cam_dist = 1300.0;
+
+/* parallax */
+uniform float2 offset = {0.02, 0.0};
+uniform float zoom = 1.05;
+uniform float steps = 32.0;
+
+/* depth read back grid */
+uniform float2 grid_n = {256.0, 144.0};
+uniform float grid_remap = 0.0;
+
+sampler_state lin {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+struct MeshIn {
+	float4 pos : POSITION;
+	float4 nrm : NORMAL;
+	float2 uv  : TEXCOORD0;
+	float4 t1  : TEXCOORD1;
+};
+
+struct MeshOut {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+	float3 cpos : TEXCOORD1;
+	float3 nrm : TEXCOORD2;
+	float4 extra : TEXCOORD3;
+};
+
+float dsample(float2 uv)
+{
+	return depth_tex.SampleLevel(lin, uv, 0).r;
+}
+
+float dsample_ps(float2 uv)
+{
+	return depth_tex.Sample(lin, uv).r;
+}
+
+float3 lit(float3 base, float3 n, float3 cpos)
+{
+	n = normalize(n);
+	float3 V = normalize(float3(0.0, 0.0, -cam_dist) - cpos);
+	if (dot(n, V) < 0.0)
+		n = -n;
+	float3 L = normalize(light_dir);
+	float df = max(dot(n, L), 0.0);
+	float sp = pow(max(dot(n, normalize(L + V)), 0.0), 24.0) * specular;
+	return lerp(base, base * (ambient + diffuse * df) + sp, lighting);
+}
+
+MeshOut finish(MeshOut o, float3 p, float3 n)
+{
+	float3 w = mul(float4(p, 1.0), Model).xyz;
+	float3 c = mul(float4(w, 1.0), ViewRot).xyz;
+	o.cpos = c;
+	o.nrm = mul(float4(mul(float4(n, 0.0), Model).xyz, 0.0), ViewRot).xyz;
+	o.pos = mul(float4(c, 1.0), ViewProj);
+	return o;
+}
+
+/* ---- parallax ---------------------------------------------------------------------- */
+
+VertData VSDefault(VertData v_in)
+{
+	VertData o;
+	o.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	o.uv = v_in.uv;
+	return o;
+}
+
+float4 PSParallax(VertData v_in) : TARGET
+{
+	float2 uv = (v_in.uv - 0.5) / zoom + 0.5;
+	float n = max(steps, 4.0);
+	float2 q = uv - offset * (0.0 - focus);
+	float prev_h = 1.0, prev_d = 0.0;
+	float2 prev_q = uv - offset * (1.0 - focus);
+	for (int i = 0; i <= 64; i++) {
+		if (i > (int)n)
+			break;
+		float h = 1.0 - (float)i / n;
+		float2 qq = uv - offset * (h - focus);
+		float d = dsample(qq);
+		if (d >= h) {
+			/* refine between the previous step and this one */
+			float a = prev_h - prev_d, b = d - h;
+			float t = a / max(a + b, 1e-4);
+			q = lerp(prev_q, qq, saturate(t));
+			break;
+		}
+		prev_h = h;
+		prev_d = d;
+		prev_q = qq;
+		q = qq;
+	}
+	return image.Sample(lin, q);
+}
+
+/* ---- relief mesh --------------------------------------------------------------------- */
+
+/* libobs binds textures to the pixel stage only, so the depth comes in the vertex data:
+ * relief pos = (u, v, depth), pillars t1.w = depth, points pos.z = depth (negative = hidden).
+ * The C side reads the depth back (one frame late) and updates a dynamic vertex buffer. */
+
+MeshOut VSRelief(VertData v_in)
+{
+	MeshOut o;
+	float2 uv = v_in.pos.xy;
+	float d = max(v_in.pos.z, 0.0);
+	float3 p = float3((uv.x - 0.5) * size.x, (uv.y - 0.5) * size.y, -(d - focus) * strength);
+	o.uv = uv;
+	o.extra = float4(d, 0.0, 0.0, 0.0);
+	return finish(o, p, float3(0.0, 0.0, -1.0));
+}
+
+float4 PSSample(VertData v_in) : TARGET
+{
+	/* grid_remap: texel centers -> grid vertices (u = i / (n - 1)) */
+	float2 uv = v_in.uv;
+	if (grid_remap > 0.5)
+		uv = saturate((uv * grid_n - 0.5) / max(grid_n - 1.0, 1.0));
+	float d = depth_tex.Sample(lin, uv).r;
+	float a = image.Sample(lin, uv).a;
+	return float4(a < alpha_cut ? -1.0 : d, 0.0, 0.0, 1.0);
+}
+
+float4 PSShowDepth(VertData v_in) : TARGET
+{
+	float d = depth_tex.Sample(lin, v_in.uv).r;
+	return float4(d, d, d, 1.0);
+}
+
+float line_mask(float x, float width)
+{
+	float f = abs(frac(x - 0.5) - 0.5) / max(fwidth(x), 1e-5);
+	return 1.0 - saturate(f - width * 0.5 + 0.5);
+}
+
+float4 PSRelief(MeshOut v_in) : TARGET
+{
+	float4 tex = image.Sample(lin, v_in.uv);
+	clip(tex.a - alpha_cut);
+	/* cut the stretched triangles at strong depth jumps */
+	float gx = dsample(v_in.uv + float2(dtexel.x, 0.0)) - dsample(v_in.uv - float2(dtexel.x, 0.0));
+	float gy = dsample(v_in.uv + float2(0.0, dtexel.y)) - dsample(v_in.uv - float2(0.0, dtexel.y));
+	clip(edge_cut - length(float2(gx, gy)) * 10.0);
+
+	float3 base = tex.a > 0.0 ? tex.rgb / tex.a : tex.rgb;
+	if (style == 0) {
+		float3 n = cross(ddx(v_in.cpos), ddy(v_in.cpos));
+		return float4(lit(base, n, v_in.cpos) * tex.a, tex.a);
+	}
+
+	float m;
+	float aspect = size.x / size.y;
+	if (style == 1) {
+		float2 g = v_in.uv * float2(line_count * aspect, line_count);
+		m = max(line_mask(g.x, line_width), line_mask(g.y, line_width));
+	} else if (style == 2) {
+		m = line_mask(v_in.uv.y * line_count + time * scan_speed, line_width);
+	} else {
+		m = line_mask(v_in.extra.x * line_count * 0.25 + time * scan_speed * 0.1, line_width);
+	}
+	float3 holo = lerp(tint.rgb, base * tint.rgb * 2.0, color_mix);
+	float a = saturate(m * (1.0 + glow) + fill) * tex.a;
+	float3 rgb = holo * (m * (1.0 + glow * 2.0) + fill);
+	return float4(rgb * tex.a, a);
+}
+
+/* ---- pillars / voxels ---------------------------------------------------------------- */
+
+MeshOut VSPillar(MeshIn v_in)
+{
+	MeshOut o;
+	float2 uv = v_in.uv;
+	float d = v_in.t1.w;
+	float2 cell = v_in.t1.xy;
+	float2 xy = (uv - 0.5 + (v_in.pos.xy - 0.5) * cell * (1.0 - gap)) * size;
+	float top = -(d - focus) * strength;
+	float bottom = voxel > 0.5 ? top + cell.x * size.x * (1.0 - gap) : focus * strength;
+	float3 p = float3(xy, v_in.pos.z > 0.5 ? top : bottom);
+	o.uv = uv;
+	o.extra = float4(d, 1.0, v_in.pos.z, 0.0);
+	o = finish(o, p, v_in.nrm.xyz);
+	if (d < 0.0)
+		o.pos = float4(2.0, 2.0, 2.0, 1.0);
+	return o;
+}
+
+float4 PSPillar(MeshOut v_in) : TARGET
+{
+	float4 tex = image.Sample(lin, v_in.uv);
+	float3 base = tex.a > 0.0 ? tex.rgb / tex.a : tex.rgb;
+	if (style != 0)
+		base = lerp(tint.rgb, base * tint.rgb * 2.0, color_mix) * (0.6 + glow);
+	return float4(lit(base, v_in.nrm, v_in.cpos), 1.0);
+}
+
+/* ---- point cloud ----------------------------------------------------------------------- */
+
+MeshOut VSPoints(MeshIn v_in)
+{
+	MeshOut o;
+	float2 uv = v_in.uv;
+	float d = v_in.pos.z;
+	float3 p = float3((uv - 0.5) * size, -(d - focus) * strength);
+	float3 w = mul(float4(p, 1.0), Model).xyz;
+	float3 cp = mul(float4(w, 1.0), ViewRot).xyz;
+	cp.xy += v_in.t1.xy * point_size * (0.6 + 0.8 * v_in.t1.z);
+	o.cpos = cp;
+	o.nrm = float3(0.0, 0.0, -1.0);
+	o.uv = uv;
+	o.extra = float4(v_in.t1.xy, d, 1.0);
+	o.pos = mul(float4(cp, 1.0), ViewProj);
+	if (d < 0.0)
+		o.pos = float4(2.0, 2.0, 2.0, 1.0);
+	return o;
+}
+
+float4 PSPoints(MeshOut v_in) : TARGET
+{
+	float r = length(v_in.extra.xy);
+	clip(1.0 - r);
+	float4 tex = image.Sample(lin, v_in.uv);
+	float3 base = tex.a > 0.0 ? tex.rgb / tex.a : tex.rgb;
+	if (style != 0)
+		base = lerp(tint.rgb, base * tint.rgb * 2.0, color_mix);
+	float soft = saturate((1.0 - r) * 3.0);
+	float core = 1.0 + glow * (1.0 - r) * 2.0;
+	float a = soft;
+	return float4(base * core * a, a);
+}
+
+technique Parallax
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSParallax(v_in);
+	}
+}
+
+technique Sample
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSSample(v_in);
+	}
+}
+
+technique ShowDepth
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSShowDepth(v_in);
+	}
+}
+
+technique Relief
+{
+	pass
+	{
+		vertex_shader = VSRelief(v_in);
+		pixel_shader  = PSRelief(v_in);
+	}
+}
+
+technique Pillar
+{
+	pass
+	{
+		vertex_shader = VSPillar(v_in);
+		pixel_shader  = PSPillar(v_in);
+	}
+}
+
+technique Points
+{
+	pass
+	{
+		vertex_shader = VSPoints(v_in);
+		pixel_shader  = PSPoints(v_in);
+	}
+}
