@@ -303,6 +303,7 @@ public:
 	void addLayerDialog(QWidget *parent);
 	void importModelDialog(QWidget *parent);
 	m3d_id importModel(const char *path);
+	void centerWhenLoaded(m3d_id id, int tries);
 	void duplicateSelected();
 	void deleteSelected();
 	void hideSelected(bool unselected = false);

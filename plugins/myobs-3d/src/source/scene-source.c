@@ -27,6 +27,15 @@ struct scene_src {
 	int dump_frame;
 	int frames;
 	gs_stagesurf_t *stage;
+	/* static frame cache (graphics thread): a scene that did not change is not re-rendered */
+	bool cache_ok;
+	volatile bool cache_dirty; /* settings changed (env edits do not bump the revision) */
+	uint64_t cache_rev;
+	uint32_t cache_w, cache_h, cache_flags;
+	struct matrix4 cache_vp;
+	struct vec3 cache_eye;
+	uint64_t cache_time; /* safety net: refresh at least once a second */
+	gs_texture_t *cache_tex;
 };
 
 static myobs3d_open_studio_fn g_open_fn;
@@ -312,6 +321,7 @@ static void src_update(void *data, obs_data_t *st)
 	s->height = (uint32_t)obs_data_get_int(st, "height");
 	s->nav_camera = obs_data_get_int(st, "nav_mode") == 1;
 	s->overlays = obs_data_get_bool(st, "overlays");
+	s->cache_dirty = true;
 	m3d_scene_lock(s->scene);
 	if (!s->loaded) {
 		obs_data_t *d = obs_data_get_obj(st, "scene");
@@ -481,7 +491,28 @@ static void src_render(void *data, gs_effect_t *unused)
 	struct m3d_render_opts o = {0};
 	if (s->overlays)
 		o.flags = M3D_RENDER_GRID | M3D_RENDER_ICONS;
-	gs_texture_t *tex = m3d_renderer_render(s->r, s->scene, &v, w, h, &o);
+	uint64_t now = os_gettime_ns();
+	uint64_t rev = s->scene->revision;
+	bool reuse = s->cache_ok && s->cache_tex && !s->cache_dirty && !s->perf && !s->dump_path &&
+		     rev == s->cache_rev && w == s->cache_w && h == s->cache_h && o.flags == s->cache_flags &&
+		     memcmp(&v.view_proj, &s->cache_vp, sizeof(v.view_proj)) == 0 &&
+		     memcmp(&v.eye, &s->cache_eye, sizeof(v.eye)) == 0 && now - s->cache_time < 1000000000ULL;
+	gs_texture_t *tex;
+	if (reuse) {
+		tex = s->cache_tex; /* nothing changed: draw the last frame, no scene / shadow / AA passes */
+	} else {
+		s->cache_dirty = false;
+		tex = m3d_renderer_render(s->r, s->scene, &v, w, h, &o);
+		s->cache_tex = tex;
+		s->cache_ok = tex && !m3d_renderer_last_frame_dynamic(s->r);
+		s->cache_rev = rev;
+		s->cache_w = w;
+		s->cache_h = h;
+		s->cache_flags = o.flags;
+		s->cache_vp = v.view_proj;
+		s->cache_eye = v.eye;
+		s->cache_time = now;
+	}
 	if (!tex)
 		return;
 	gs_effect_t *def = obs_get_base_effect(OBS_EFFECT_DEFAULT);

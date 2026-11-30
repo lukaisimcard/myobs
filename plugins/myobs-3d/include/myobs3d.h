@@ -178,6 +178,9 @@ gs_texture_t *m3d_renderer_render(m3d_renderer *r, m3d_scene *s, const struct m3
 void m3d_renderer_draw(m3d_renderer *r, m3d_scene *s, const struct m3d_view *v, uint32_t w, uint32_t h,
 		       const struct m3d_render_opts *opts);
 void m3d_renderer_get_stats(m3d_renderer *r, struct m3d_render_stats *st);
+/* True when the last frame showed content that can change without a scene revision bump (live OBS
+ * source layers / background, meshes or textures still loading): callers must not reuse that frame. */
+bool m3d_renderer_last_frame_dynamic(m3d_renderer *r);
 
 /* Line helper for overlays (inside overlay_cb or with your own view_proj): world-space lines
  * with a solid color, uses the plugin effect. pts has 2*count points. */

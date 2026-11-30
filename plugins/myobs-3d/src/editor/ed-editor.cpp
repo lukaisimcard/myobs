@@ -8,6 +8,7 @@
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 #include <algorithm>
+#include <cmath>
 
 namespace ed {
 
@@ -329,7 +330,35 @@ void Editor::addSourceMenu(QMenu *m)
 
 m3d_id Editor::importModel(const char *path)
 {
-	return placeNew(doc.addModel(path, 0), "Import Model");
+	/* imports always land at the world origin: 3D cursor back to the center, model placed there and,
+	 * once its geometry has loaded, offset so it stands centered on the grid (many files carry
+	 * far-away vertex coordinates) */
+	cursor = V3();
+	m3d_id id = placeNew(doc.addModel(path, 0), "Import Model");
+	if (id)
+		centerWhenLoaded(id, 0);
+	return id;
+}
+
+void Editor::centerWhenLoaded(m3d_id id, int tries)
+{
+	Xf x;
+	if (!doc.local(id, x))
+		return; /* deleted meanwhile */
+	V3 mn, mx;
+	if (!doc.bounds(id, mn, mx, true)) {
+		if (tries < 300) /* async load: retry for up to ~15 s, cheap check */
+			QTimer::singleShot(50, this, [this, id, tries]() { centerWhenLoaded(id, tries + 1); });
+		return;
+	}
+	V3 off((mn.x + mx.x) * 0.5f, mn.y, (mn.z + mx.z) * 0.5f);
+	if (std::fabs(off.x) > 1e-4f || std::fabs(off.y) > 1e-4f || std::fabs(off.z) > 1e-4f) {
+		x.pos = V3(x.pos.x - off.x, x.pos.y - off.y, x.pos.z - off.z);
+		doc.setLocal(id, x);
+		commit("Import Model", "import-center");
+	}
+	if (viewport && selection.count(id))
+		viewport->frameSelected();
 }
 
 void Editor::importModelDialog(QWidget *parent)

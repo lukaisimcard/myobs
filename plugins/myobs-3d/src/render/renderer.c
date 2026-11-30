@@ -403,6 +403,7 @@ struct m3d_renderer {
 	struct node_rt bg_rt;     /* background source */
 	char *bg_source;
 	struct m3d_render_stats stats;
+	bool dynamic; /* last frame had live / still-loading content */
 	gs_timer_range_t *range[3];
 	gs_timer_t *timer[3];
 	bool pending[3];
@@ -505,8 +506,10 @@ static float view_depth(const struct m3d_view *v, const struct matrix4 *w)
 static void add_mesh_items(m3d_renderer *r, struct m3d_node *n, const struct m3d_view *v)
 {
 	m3d_asset *a = m3d_node_asset(n, true);
-	if (!a)
+	if (!a) {
+		r->dynamic = true; /* still loading: it will appear without a revision bump */
 		return;
+	}
 	m3d_asset_upload(a);
 	struct rmat over;
 	bool use_over = n->mesh.primitive != M3D_PRIM_ASSET || n->mesh.material_override;
@@ -548,6 +551,8 @@ static void add_mesh_items(m3d_renderer *r, struct m3d_node *n, const struct m3d
 static void add_layer_item(m3d_renderer *r, m3d_scene *s, struct m3d_node *n, const struct m3d_view *v)
 {
 	struct node_rt *rt = get_rt(n);
+	if (n->layer.source && *n->layer.source)
+		r->dynamic = true; /* live OBS source */
 	gs_texture_t *tex = rt_source_texture(rt, n->layer.source, s->owner);
 	if (!tex)
 		return;
@@ -878,6 +883,7 @@ static void draw_background(m3d_renderer *r, m3d_scene *s, struct m3d_fx *fx, ui
 		return;
 	gs_ortho(0.0f, (float)w, 0.0f, (float)h, -100.0f, 100.0f);
 	if (e->bg_mode == M3D_BG_SOURCE) {
+		r->dynamic = true;
 		gs_texture_t *tex = rt_source_texture(&r->bg_rt, r->bg_source, s->owner);
 		if (tex) {
 			/* texrender content is premultiplied: copy as is */
@@ -931,6 +937,7 @@ gs_texture_t *m3d_renderer_render(m3d_renderer *r, m3d_scene *s, const struct m3
 	}
 
 	r->stats.draw_calls = r->stats.triangles = r->stats.shadow_maps = 0;
+	r->dynamic = false;
 	r->items.num = 0;
 	r->order.num = 0;
 
@@ -1093,6 +1100,11 @@ gs_texture_t *m3d_renderer_render(m3d_renderer *r, m3d_scene *s, const struct m3
 	}
 	r->stats.cpu_ms = (double)(os_gettime_ns() - t0) / 1e6;
 	return out;
+}
+
+bool m3d_renderer_last_frame_dynamic(m3d_renderer *r)
+{
+	return !r || r->dynamic;
 }
 
 void m3d_renderer_draw(m3d_renderer *r, m3d_scene *s, const struct m3d_view *v, uint32_t w, uint32_t h,
