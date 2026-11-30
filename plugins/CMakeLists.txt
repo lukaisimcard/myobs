@@ -85,6 +85,7 @@ add_core_module(mac-videotoolbox PLATFORMS MACOS)
 add_core_module(mac-virtualcam PLATFORMS MACOS)
 # myobs: own filters (upscaling, effects)
 add_core_module(myobs-filters)
+add_core_module(myobs-vfx)
 add_core_module(nv-filters PLATFORMS WINDOWS)
 
 check_obs_browser()
