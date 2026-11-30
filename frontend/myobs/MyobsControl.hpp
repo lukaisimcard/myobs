@@ -15,9 +15,18 @@ void AddCollectionData(OBSBasic *main, const char *key, std::function<void(obs_d
 QDockWidget *CreateDownstreamKeyerDock(OBSBasic *main);
 QDockWidget *CreateSceneNotesDock(OBSBasic *main);
 QDockWidget *CreateAutoSwitcherDock(OBSBasic *main);
+QDockWidget *CreateQuickAccessDock(OBSBasic *main);
+QDockWidget *CreateSceneTreeDock(OBSBasic *main);
+void InitRememberToTalk(OBSBasic *main);
+void InitBetterScreenshot(OBSBasic *main);
+QDockWidget *CreateLowerThirdsDock(OBSBasic *main);
 
 /* test hooks */
 void DskTest(const QString &arg);
 void NotesTest(const QString &arg);
+void QuickTest(const QString &arg);
+void TreeTest(const QString &arg);
+void ShotTest(OBSBasic *main, const QString &arg);
+void LowerThirdsTest(const QString &arg);
 
 } // namespace myobs

@@ -15,9 +15,14 @@ target_sources(
     myobs/MyobsEncoders.cpp
     myobs/MyobsHealthDock.cpp
     myobs/MyobsLayouts.cpp
+    myobs/MyobsLowerThirds.cpp
     myobs/MyobsMasterMeter.cpp
+    myobs/MyobsQuickAccess.cpp
     myobs/MyobsQuickStart.cpp
     myobs/MyobsSceneNotes.cpp
+    myobs/MyobsSceneTree.cpp
+    myobs/MyobsScreenshot.cpp
     myobs/MyobsSettingsSearch.cpp
+    myobs/MyobsTalk.cpp
     myobs/MyobsTemplates.cpp
 )

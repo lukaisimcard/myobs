@@ -2,7 +2,9 @@
  *
  * Dev test: MYOBS_CONTROL_TEST=step,step,... runs steps 1.5 s apart after startup and saves
  * screenshots to MYOBS_UITEST_OUT. Steps: dsk:add:<scene>, dsk:show:<i>, dsk:hide:<i>,
- * notes:set:<html>, notes:log, dock:<objectName>, scene:<name>, record:start|stop, save,
+ * notes:set:<html>, notes:log, quick:search:<text>, quick:fav:<source>, tree:folder:<name>:<scene>...,
+ * tree:collapse:<name>, tree:click:<scene>, bshot:program|source:<name>|region:XxYxWxH,
+ * lt:new|set:<name>|<title>|show|hide|person:<name>|<title>|showperson:<i>, dock:<objectName>, scene:<name>, record:start|stop, save,
  * wait:<ms>, shot:<name>, log, screenshot (program output, saved as program.png), rmrec. */
 #include "MyobsControl.hpp"
 
@@ -33,6 +35,14 @@ static void ControlTest(OBSBasic *main)
 		auto at = [&](int delay, function<void()> fn) { QTimer::singleShot(t + delay, main, fn); };
 		if (name == "dsk") {
 			at(0, [arg]() { DskTest(arg); });
+		} else if (name == "quick") {
+			at(0, [arg]() { QuickTest(arg); });
+		} else if (name == "bshot") {
+			at(0, [main, arg]() { ShotTest(main, arg); });
+		} else if (name == "lt") {
+			at(0, [arg]() { LowerThirdsTest(arg); });
+		} else if (name == "tree") {
+			at(0, [arg]() { TreeTest(arg); });
 		} else if (name == "notes") {
 			at(0, [arg]() { NotesTest(arg); });
 		} else if (name == "dock") {
@@ -102,5 +112,10 @@ void MyobsControlInit(OBSBasic *main)
 	main->AddDockWidget(CreateDownstreamKeyerDock(main), Qt::RightDockWidgetArea);
 	main->AddDockWidget(CreateSceneNotesDock(main), Qt::RightDockWidgetArea);
 	main->AddDockWidget(CreateAutoSwitcherDock(main), Qt::RightDockWidgetArea);
+	main->AddDockWidget(CreateQuickAccessDock(main), Qt::RightDockWidgetArea);
+	main->AddDockWidget(CreateSceneTreeDock(main), Qt::LeftDockWidgetArea);
+	InitRememberToTalk(main);
+	InitBetterScreenshot(main);
+	main->AddDockWidget(CreateLowerThirdsDock(main), Qt::RightDockWidgetArea);
 	ControlTest(main);
 }
