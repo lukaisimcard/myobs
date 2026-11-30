@@ -61,7 +61,7 @@ git merge upstream/master
 | `frontend/cmake/windows/obs.rc.in` | Exe FileDescription and ProductName are `myobs` | Own name in Task Manager and file properties |
 | `frontend/data/themes/Yami_myobs.ovt` (new) | myobs theme: Yami variant with neutral greys, teal accent, rounder corners, underlined dock titles, red live buttons | Own look, still OBS-like. Pick another in Settings > Appearance |
 | `frontend/cmake/templates/ui-config.h.in` | `DEFAULT_THEME` is `com.myobs.Yami.Myobs` | myobs theme by default |
-| `plugins/myobs-filters/` (new) + `plugins/CMakeLists.txt` | myobs filters plugin, starting with **Upscale (myobs)** filter | Upscale any source or scene on the GPU |
+| `plugins/myobs-filters/`, `plugins/myobs-vfx/`, `plugins/myobs-tools/` (new) + `plugins/CMakeLists.txt` | myobs plugins: filters (upscale, webcam, looks, audio), VFX/3D/transitions, tools (multistream, capture doctor) | New features without touching OBS code |
 | `frontend/myobs/` (new) + `frontend/cmake/feature-myobs.cmake` + one `include()` in `frontend/CMakeLists.txt` | myobs main-window features: backups, Quick Start, Health dock, audio reconnect, command palette, layout presets | Keep new UI code out of OBS files |
 | `frontend/widgets/OBSBasic.hpp` | `friend class MyobsBridge;` | myobs code reaches the few OBSBasic internals it needs through `MyobsBridge` (in `frontend/myobs/Myobs.hpp`) |
 | `frontend/widgets/OBSBasic.cpp` | `MyobsInit(this)` before the dock state is restored; first run opens Quick Start instead of the Auto-Configuration Wizard | Hook for the features above |
@@ -85,10 +85,25 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
 - **Command palette**: Ctrl+K searches scenes, sources (properties, filters), every menu item and the
   Settings pages.
 - **Layout presets**: Docks > Layout Presets > Streamer / Recorder / Podcast / Minimal, plus Lock Docks.
+- **Master meter**: strip at the top of the Mixer with L/R peak and momentary / short-term / integrated
+  LUFS. Right-click for track, target loudness and reset.
+- **Settings search**: box above the Settings page list (Ctrl+F). Filters pages and highlights matches.
+- **Scene templates**: Scene Collection > New from Template (Just Chatting, Gaming, Podcast, Tutorial).
+- **Auto chapter markers**: Tools > Chapter Marker on Scene Change. Recordings in Hybrid MP4/MOV get a
+  chapter named after the scene on every switch.
+- **Multistream** dock (Docks > Multistream (myobs)): extra RTMP outputs that share the main encoder or use
+  their own, starting and stopping with the main stream.
+- **Capture doctor**: warns when a game, window or display capture stays black, with plain-word hints.
 
 - **Upscale (myobs)** filter: right-click any source or scene > Filters > + > Upscale (myobs).
   Scale factor 1x to 4x, canvas size or custom size. Lanczos with anti-ringing plus adaptive
-  sharpening by default. Nearest mode keeps pixel art sharp.
+  sharpening by default. Nearest mode keeps pixel art sharp. Edge-adaptive (FSR 1 style) mode too.
+- **myobs-filters**: Webcam Enhance (denoise, low-light, skin smoothing, sharpen), Looks (9 presets
+  and .cube LUTs), Shape Mask + Border, Virtual Key Light, Motion Blur, Green Screen Pro, Blur pack
+  (gaussian, tilt-shift, zoom, spin, region), Auto Level audio filter, Particles source.
+- **myobs-vfx**: 3D Transform, Animate (presets and keyframes), Glitch, VHS/CRT, Pixelate, Bloom,
+  Shake / Zoom punch (hotkeys), Custom Shader (hot reload), Audio Visualizer source, and transitions:
+  Cube, Flip, Zoom, Move, Page Curl, Shatter.
 
 ## History
 

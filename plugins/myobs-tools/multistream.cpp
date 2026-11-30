@@ -672,6 +672,19 @@ extern "C" void myobs_multistream_load(void)
 		int secs = atoi(autostart);
 		QTimer::singleShot(secs * 1000, dock, [dock]() { dock->StartAll(false); });
 		QTimer::singleShot((secs + 10) * 1000, dock, [dock]() { dock->StopAll(); });
+		/* show the dock and save a picture of it while live (MYOBS_TOOLS_SHOT_DIR) */
+		QTimer::singleShot(500, dock, [dock]() {
+			if (dock->parentWidget())
+				dock->parentWidget()->setVisible(true);
+		});
+		const char *dir = getenv("MYOBS_TOOLS_SHOT_DIR");
+		if (dir && *dir) {
+			QString path = QString::fromUtf8(dir) + "/multistream-dock.png";
+			QTimer::singleShot((secs + 3) * 1000, dock, [dock, path]() {
+				QWidget *w = dock->parentWidget() ? dock->parentWidget() : dock;
+				w->grab().save(path);
+			});
+		}
 	}
 	blog(LOG_INFO, "[myobs] multistream loaded");
 }

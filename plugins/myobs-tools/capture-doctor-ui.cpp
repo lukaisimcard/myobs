@@ -12,6 +12,7 @@
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QString>
+#include <QTimer>
 
 static QString T(const char *key)
 {
@@ -97,6 +98,11 @@ extern "C" void myobs_capture_doctor_notify(const char *source_name, const char 
 			box->setWindowModality(Qt::NonModal);
 			box->setObjectName("myobsCaptureDoctorBox");
 			box->show();
+			const char *dir = getenv("MYOBS_TOOLS_SHOT_DIR");
+			if (dir && *dir) {
+				QString path = QString::fromUtf8(dir) + "/capture-doctor.png";
+				QTimer::singleShot(500, box, [box, path]() { box->grab().save(path); });
+			}
 		},
 		Qt::QueuedConnection);
 }
