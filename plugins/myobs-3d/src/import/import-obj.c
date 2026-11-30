@@ -1086,6 +1086,7 @@ bool imp_load_obj(struct imp_ctx *ctx, const char *path)
 			}
 	}
 	if (!nm) {
+		size_t nverts = b.pos.num / 3;
 		free_build(&b);
 		for (size_t i = 0; i < st.mtls.num; i++)
 			mtl_free(&st.mtls.array[i]);
@@ -1093,7 +1094,7 @@ bool imp_load_obj(struct imp_ctx *ctx, const char *path)
 		for (size_t i = 0; i < st.image_paths.num; i++)
 			bfree(st.image_paths.array[i]);
 		da_free(st.image_paths);
-		imp_fail(ctx, "OBJ has no faces (%zu vertices)", b.pos.num / 3);
+		imp_fail(ctx, "OBJ has no faces (%zu vertices)", nverts);
 		return false;
 	}
 	char stem[256];
