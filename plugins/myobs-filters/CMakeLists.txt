@@ -12,6 +12,8 @@ target_sources(
           looks-filter.c
           shape-filter.c
           keylight-filter.c
+          keylight-audio.c
+          keylight-audio.h
           motionblur-filter.c
           greenscreen-filter.c
           particles-source.c

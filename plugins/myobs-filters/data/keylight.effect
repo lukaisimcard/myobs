@@ -1,24 +1,43 @@
 /*
  * myobs Virtual key light
  *
- * Approximates relighting a face: a soft light pool (elliptical falloff
- * from the light position) brightens the image multiplicatively, weighted
- * toward mid tones so highlights do not clip, and the side away from the
- * light can be darkened for a key/fill contrast. Works on premultiplied
- * alpha.
+ * Up to 4 virtual lights relight the frame. Each light has a shape (spot, soft box, point,
+ * strip, ring, rim from behind, searchlight beam), a falloff curve, a blend mode and a color
+ * (solid or a 2-4 stop linear/radial/angular gradient). Animation, color cycling and audio
+ * react are computed on the CPU and arrive here as plain per light values.
+ *
+ * Optional fake 3D: a blurred low resolution luminance/alpha copy of the frame (lowtex) gives
+ * surface normals (bright = closer), so light wraps around a face, gives a specular sheen and
+ * finds the edges for rim lights.
+ *
+ * Light 1 with the "Key light" blend, "Smooth" falloff and the shading extras at 0 is exactly
+ * the original single light filter. Works on premultiplied alpha.
  */
 
 uniform float4x4 ViewProj;
 uniform texture2d image;
+uniform texture2d lowtex;      /* (luma, alpha) blurred, 1/8 size */
 
-uniform float2 light_pos;    /* uv */
-uniform float2 aspect;       /* (width / height, 1) */
-uniform float radius;        /* in height units */
-uniform float softness;      /* 0..1 */
-uniform float strength;      /* 0..2 */
-uniform float shadow;        /* 0..1 darkening outside the light */
-uniform float4 light_color;
+uniform float2 low_texel;      /* lowtex texel * detail */
+uniform float2 rim_texel;      /* lowtex texel * 3 */
+uniform float2 aspect;         /* (width / height, 1) */
+uniform float nlights;
+
+uniform float4 lgeo[4];        /* pos uv x, y, size (height units), rotation (rad) */
+uniform float4 lshp[4];        /* type, stretch, softness, falloff */
+uniform float4 lmix[4];        /* strength, blend, gradient kind, gradient angle (rad) */
+uniform float4 lext[4];        /* stop count, light height, 0, 0 */
+uniform float4 lc0[4];
+uniform float4 lc1[4];
+uniform float4 lc2[4];
+uniform float4 lc3[4];
+
+uniform float4 shade_p;        /* bump, specular, shininess, shadow */
+uniform float4 ambient;        /* rgb tint, amount */
+uniform float4 extra_p;        /* protect skin, haze, flare mode, flare amount */
+uniform float use_normals;
 uniform float show_light;
+uniform float time;
 
 sampler_state def_sampler {
 	Filter   = Linear;
@@ -39,31 +58,350 @@ VertData VSDefault(VertData v_in)
 	return vert_out;
 }
 
+float luma(float3 c)
+{
+	return dot(c, float3(0.2126, 0.7152, 0.0722));
+}
+
+/* rotates p by -a */
+float2 rot2(float2 p, float a)
+{
+	float s = sin(a);
+	float c = cos(a);
+	return float2(c * p.x + s * p.y, -s * p.x + c * p.y);
+}
+
+/* x: normalized distance, 1 = edge of the light */
+float falloff(float x, float soft, float mode)
+{
+	if (mode < 0.5) {
+		/* original key light pool, inverse square-ish inside */
+		float lit = 1.0 - smoothstep(1.0 - soft, 1.0 + soft + 0.0001, x);
+		return lit / (1.0 + 2.0 * x * x * (1.0 - soft));
+	}
+	if (mode < 1.5)
+		return saturate(1.0 - x / (1.0 + soft));
+	if (mode < 2.5)
+		return (1.0 / (1.0 + 4.0 * x * x)) * (1.0 - smoothstep(1.0, 1.6 + 2.0 * soft, x)) * 1.6;
+	if (mode < 3.5)
+		return exp(-x * x * 2.5 / (0.35 + soft));
+	float e = 0.15 * soft + 0.005;
+	return 1.0 - smoothstep(1.0 - e, 1.0 + e, x);
+}
+
+float sd_round_box(float2 p, float2 b, float r)
+{
+	float2 q = abs(p) - b + r;
+	return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+/* light mask from the light local position p (height units, rotated) */
+float shape_mask(float2 p, float4 geo, float4 shp)
+{
+	float r = max(geo.z, 0.001);
+	float type = shp.x;
+	float st = max(shp.y, 0.05);
+	float soft = shp.z;
+	float fo = shp.w;
+
+	if (type < 0.5) /* spot */
+		return falloff(length(p / float2(st, 1.0)) / r, soft, fo);
+	if (type < 1.5) { /* soft box */
+		float2 b = float2(r * st, r) * 0.8;
+		float sd = sd_round_box(p, b, 0.25 * min(b.x, b.y));
+		return falloff(1.0 + sd / r, soft, fo);
+	}
+	if (type < 2.5) { /* point: hot core and a long tail */
+		float d = length(p);
+		float core = d / (0.15 * r);
+		return falloff(d / r, soft, fo) * 0.6 + 0.5 / (1.0 + core * core);
+	}
+	if (type < 3.5) { /* strip (vertical bar at rotation 0) */
+		float hl = 1.6 * r;
+		float w = 0.15 * r * st;
+		float sd = length(p - float2(0.0, clamp(p.y, -hl, hl))) - w;
+		return falloff(1.0 + sd / r, soft, fo);
+	}
+	if (type < 4.5) { /* ring light: even frontal fill plus a brighter ring */
+		float rr = length(p / float2(st, 1.0));
+		float disk = 1.0 - smoothstep(r * (1.0 - 0.5 * soft), r * (1.0 + 0.5 * soft) + 0.001, rr);
+		float band = abs(rr - 0.85 * r) / (0.12 * r + 0.25 * soft * r);
+		return disk * 0.8 + 0.4 * exp(-band * band);
+	}
+	if (type < 5.5) /* rim: wide area, the edge factor is applied by the caller */
+		return falloff(length(p) / (2.0 * r), soft, fo);
+	/* beam: a cone from the light position pointing down at rotation 0 */
+	float along = p.y;
+	float halfw = 0.01 + max(along, 0.0) * 0.18 * st;
+	float x = abs(p.x) / halfw;
+	float len = exp(-max(along, 0.0) / (2.5 * r));
+	return falloff(x, soft, fo) * len * smoothstep(-0.02, 0.03, along);
+}
+
+float4 stop_color(int i, int k)
+{
+	if (k < 1)
+		return lc0[i];
+	if (k < 2)
+		return lc1[i];
+	if (k < 3)
+		return lc2[i];
+	return lc3[i];
+}
+
+float3 light_color(int i, float2 p)
+{
+	float4 mx = lmix[i];
+	float kind = mx.z;
+	if (kind < 0.5)
+		return lc0[i].rgb;
+	float n = max(lext[i].x, 2.0);
+	float r = max(lgeo[i].z, 0.001);
+	float2 q = p / r;
+	float2 dir = float2(cos(mx.w), sin(mx.w));
+	float t;
+	if (kind < 1.5) {
+		t = saturate(dot(q, dir) * 0.5 + 0.5) * (n - 1.0);
+	} else if (kind < 2.5) {
+		t = saturate(length(q)) * (n - 1.0);
+	} else {
+		/* angular: wraps around back to the first stop */
+		t = frac(atan2(q.y, q.x) / 6.2831853 + mx.w / 6.2831853) * n;
+	}
+	float seg = min(floor(t), n - 1.0);
+	float f = t - seg;
+	int a = (int)seg;
+	int b = (int)(seg + 1.0 >= n ? 0.0 : seg + 1.0);
+	if (kind < 2.5 && seg >= n - 1.0) {
+		b = a;
+	}
+	return lerp(stop_color(i, a).rgb, stop_color(i, b).rgb, f);
+}
+
+float3 soft_light(float3 a, float3 b)
+{
+	return (1.0 - 2.0 * b) * a * a + 2.0 * b * a;
+}
+
+float3 overlay(float3 a, float3 b)
+{
+	return a < 0.5 ? 2.0 * a * b : 1.0 - 2.0 * (1.0 - a) * (1.0 - b);
+}
+
+float skin_mask(float3 c)
+{
+	float y = luma(c);
+	float cb = (c.b - y) * 0.5389 + 0.5;
+	float cr = (c.r - y) * 0.7133 + 0.5;
+	float m = (1.0 - smoothstep(0.035, 0.07, abs(cb - 0.43))) * (1.0 - smoothstep(0.04, 0.08, abs(cr - 0.6)));
+	return m * smoothstep(0.08, 0.2, y);
+}
+
+float flare_term(float2 uv, float2 lp, float mode, float strength)
+{
+	float res = 0.0;
+	float2 d = (uv - lp) * aspect;
+	if ((mode > 0.5 && mode < 1.5) || mode > 3.5) {
+		/* lens flare: glare at the light and ghosts mirrored through the center */
+		float dl = length(d);
+		res += 0.6 * exp(-dl / 0.035);
+		float2 axis = float2(0.5, 0.5) - lp;
+		float g1 = length((uv - (lp + axis * 1.4)) * aspect);
+		float g2 = length((uv - (lp + axis * 1.8)) * aspect);
+		float g3 = length((uv - (lp + axis * 2.4)) * aspect);
+		float g4 = length((uv - (lp + axis * 0.6)) * aspect);
+		res += 0.22 * (1.0 - smoothstep(0.03, 0.045, g1));
+		res += 0.14 * (1.0 - smoothstep(0.07, 0.10, g2));
+		res += 0.10 * exp(-g3 * g3 / 0.004);
+		res += 0.12 * (1.0 - smoothstep(0.015, 0.022, g4));
+		/* thin ring halo */
+		res += 0.08 * exp(-pow((dl - 0.28) / 0.01, 2.0));
+	}
+	if (mode > 1.5 && mode < 2.5) {
+		/* anamorphic streak */
+		res += 0.7 * exp(-abs(d.y) / 0.004) * exp(-abs(d.x) / 0.45);
+		res += 0.5 * exp(-length(d) / 0.03);
+	}
+	return res * strength;
+}
+
+float3 light_leak(float2 uv, float3 col, float seed)
+{
+	/* slow drifting warm blobs entering from the frame edges */
+	float t = time * 0.07 + seed * 1.7;
+	float2 c1 = float2(-0.15 + 0.2 * sin(t * 1.3), 0.2 + 0.5 * sin(t * 0.7 + seed));
+	float2 c2 = float2(1.1 + 0.15 * sin(t * 0.9 + 1.0), 0.8 + 0.4 * sin(t * 1.1 + seed * 2.0));
+	float d1 = length((uv - c1) * aspect);
+	float d2 = length((uv - c2) * aspect);
+	float k = exp(-d1 * d1 / 0.12) + 0.8 * exp(-d2 * d2 / 0.09);
+	return col * k;
+}
+
+float4 PSDown(VertData v_in) : TARGET
+{
+	/* 4x4 bilinear taps over an 8x8 source block */
+	float2 tx = low_texel / 8.0;
+	float2 acc = float2(0.0, 0.0);
+	for (int y = 0; y < 4; y++) {
+		for (int x = 0; x < 4; x++) {
+			float2 o = (float2((float)x, (float)y) * 2.0 - 3.0) * tx;
+			float4 px = image.Sample(def_sampler, v_in.uv + o);
+			acc += float2(luma(px.rgb), px.a);
+		}
+	}
+	acc /= 16.0;
+	return float4(acc.x, acc.y, 0.0, 1.0);
+}
+
 float4 PSKeyLight(VertData v_in) : TARGET
 {
-	float4 px = image.Sample(def_sampler, v_in.uv);
+	float2 uv = v_in.uv;
+	float4 px = image.Sample(def_sampler, uv);
 	float a = px.a;
 	float3 c = a > 0.0001 ? px.rgb / a : float3(0.0, 0.0, 0.0);
+	float l = luma(c);
 
-	float d = length((v_in.uv - light_pos) * aspect);
-	float inner = radius * (1.0 - softness);
-	float outer = radius * (1.0 + softness) + 0.0001;
-	float lit = 1.0 - smoothstep(inner, outer, d);
-	/* light keeps falling off a little inside the pool too (inverse square-ish) */
-	lit *= 1.0 / (1.0 + 2.0 * (d / max(radius, 0.001)) * (d / max(radius, 0.001)) * (1.0 - softness));
+	float bump = shade_p.x;
+	float spec = shade_p.y;
+	float shin = shade_p.z;
+	float shadow = shade_p.w;
 
-	if (show_light > 0.5)
-		return float4(lit, lit, lit, 1.0);
+	float3 N = float3(0.0, 0.0, 1.0);
+	float2 G = float2(0.0, 0.0);
+	float inside = 0.0;
+	if (use_normals > 0.5) {
+		float4 sx0 = lowtex.Sample(def_sampler, uv - float2(low_texel.x, 0.0));
+		float4 sx1 = lowtex.Sample(def_sampler, uv + float2(low_texel.x, 0.0));
+		float4 sy0 = lowtex.Sample(def_sampler, uv - float2(0.0, low_texel.y));
+		float4 sy1 = lowtex.Sample(def_sampler, uv + float2(0.0, low_texel.y));
+		float2 gl = float2(sx1.r - sx0.r, sy1.r - sy0.r);
+		N = normalize(float3(-gl * bump * 6.0, 1.0));
 
-	float l = dot(c, float3(0.2126, 0.7152, 0.0722));
+		/* rim edges: coarse scale so fine texture (leaves, hair) does not count */
+		float4 lc = lowtex.Sample(def_sampler, uv);
+		float4 rx0 = lowtex.Sample(def_sampler, uv - float2(rim_texel.x, 0.0));
+		float4 rx1 = lowtex.Sample(def_sampler, uv + float2(rim_texel.x, 0.0));
+		float4 ry0 = lowtex.Sample(def_sampler, uv - float2(0.0, rim_texel.y));
+		float4 ry1 = lowtex.Sample(def_sampler, uv + float2(0.0, rim_texel.y));
+		G = float2(rx1.r - rx0.r, ry1.r - ry0.r) + 3.0 * float2(rx1.g - rx0.g, ry1.g - ry0.g);
+		/* only the subject side of an edge: brighter than its surroundings or inside the alpha */
+		float in_l = smoothstep(0.0, 0.06, luma(px.rgb) - lc.r);
+		float in_a = a * saturate((1.0 - min(min(rx0.g, rx1.g), min(ry0.g, ry1.g))) * 4.0);
+		inside = max(in_l, in_a);
+	}
+
 	/* mid tone weighting: shadows and highlights get less boost */
 	float mid = saturate(4.0 * l * (1.0 - l) + 0.25);
 
-	float3 boost = 1.0 + strength * lit * mid * light_color.rgb;
-	float3 res = c * boost;
+	float3 lcol[4];
+	float lamt[4];
+	float3 boost = float3(0.0, 0.0, 0.0);
+	float3 specc = float3(0.0, 0.0, 0.0);
+	float3 hz = float3(0.0, 0.0, 0.0);
+	float3 fl = float3(0.0, 0.0, 0.0);
+	float3 show = float3(0.0, 0.0, 0.0);
+	float cover = 0.0;
+	float n_l = nlights;
+
+	for (int i = 0; i < 4; i++) {
+		lcol[i] = float3(0.0, 0.0, 0.0);
+		lamt[i] = 0.0;
+		if ((float)i >= n_l)
+			continue;
+		float4 geo = lgeo[i];
+		float4 shp = lshp[i];
+		float2 dp = (uv - geo.xy) * aspect;
+		float2 p = rot2(dp, geo.w);
+		float m = shape_mask(p, geo, shp);
+		float shade = 1.0;
+		float3 Ld = normalize(float3(-dp, lext[i].y));
+		if (shp.x > 4.5 && shp.x < 5.5) {
+			/* rim from behind: edges whose outward direction faces the light */
+			float gl = length(G);
+			float2 outward = -G / max(gl, 0.0001);
+			float2 tol = normalize(-dp + float2(0.0001, 0.0));
+			float facing = saturate(dot(outward, tol) * 1.2);
+			m *= facing * smoothstep(0.012, 0.07, gl) * inside;
+		} else if (use_normals > 0.5) {
+			shade = clamp(1.0 + 1.5 * (dot(N, Ld) - Ld.z), 0.0, 1.5);
+		}
+		float3 col = light_color(i, p);
+		float amt = lmix[i].x * m * shade;
+		lcol[i] = col;
+		lamt[i] = amt;
+		cover = 1.0 - (1.0 - cover) * (1.0 - saturate(m * min(shade, 1.0)));
+		if (lmix[i].y < 0.5)
+			boost += amt * mid * col;
+		if (spec > 0.0) {
+			float3 H = normalize(Ld + float3(0.0, 0.0, 1.0));
+			specc += col * 0.5 * spec * m * lmix[i].x * pow(saturate(dot(N, H)), shin) *
+				 smoothstep(0.2, 0.85, l);
+		}
+		if (extra_p.y > 0.0) {
+			float glow = exp(-dot(dp, dp) / (geo.z * geo.z * 2.0 + 0.0001));
+			float beam = shp.x > 5.5 ? 1.0 : 0.0;
+			hz += col * lmix[i].x * (beam * m + (1.0 - beam) * (0.35 * m + 0.65 * glow));
+		}
+		if (extra_p.z > 0.5) {
+			if (extra_p.z < 2.5 || extra_p.z > 3.5)
+				fl += col * flare_term(uv, geo.xy, extra_p.z, extra_p.w * lmix[i].x);
+			if (extra_p.z > 2.5)
+				fl += light_leak(uv, col, (float)i) * extra_p.w * 0.8;
+		}
+		if (show_light > 0.5) {
+			float ring = 1.0 - smoothstep(0.0, 0.04, abs(m - 0.5));
+			float dot_c = 1.0 - smoothstep(0.004, 0.007, length(dp));
+			show += col * m * 0.45 + ring * 0.5 + dot_c;
+		}
+	}
+
+	if (show_light > 0.5)
+		return float4(saturate(c * 0.35 + show), 1.0);
+
+	float3 res = c * (1.0 + boost);
 	/* soft highlight roll off */
 	res = res / (1.0 + max(res - 1.0, 0.0));
-	res *= 1.0 - shadow * (1.0 - lit);
+
+	for (int j = 0; j < 4; j++) {
+		if ((float)j >= n_l)
+			continue;
+		float bl = lmix[j].y;
+		if (bl < 0.5)
+			continue;
+		float amt = lamt[j];
+		float3 col = lcol[j];
+		if (bl < 1.5)
+			res += col * amt * 0.5;
+		else if (bl < 2.5)
+			res = 1.0 - (1.0 - res) * (1.0 - saturate(col * amt * 0.8));
+		else if (bl < 3.5)
+			res = lerp(res, soft_light(saturate(res), col), saturate(amt));
+		else if (bl < 4.5)
+			res = lerp(res, overlay(saturate(res), col), saturate(amt));
+		else
+			res = lerp(res, res * col, saturate(amt));
+	}
+
+	res += specc;
+
+	if (ambient.a > 0.0) {
+		float3 tint = res * ambient.rgb / max(luma(ambient.rgb), 0.1);
+		res = lerp(res, tint, ambient.a * (1.0 - cover));
+	}
+
+	res *= 1.0 - shadow * (1.0 - cover);
+
+	if (extra_p.x > 0.0) {
+		/* keep skin hue: take the new brightness with the original color */
+		float s = skin_mask(c) * extra_p.x;
+		float3 kept = c * (luma(res) / max(l, 0.002));
+		res = lerp(res, kept, s);
+	}
+
+	if (extra_p.y > 0.0 || extra_p.z > 0.5) {
+		float3 glow = hz * 0.6 * extra_p.y + fl;
+		res = 1.0 - (1.0 - saturate(res)) * (1.0 - saturate(glow));
+	}
 
 	return float4(saturate(res) * a, a);
 }
@@ -74,5 +412,14 @@ technique Draw
 	{
 		vertex_shader = VSDefault(v_in);
 		pixel_shader  = PSKeyLight(v_in);
+	}
+}
+
+technique Down
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSDown(v_in);
 	}
 }
