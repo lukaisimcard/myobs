@@ -7,16 +7,16 @@
 
 #include <utility/platform.hpp>
 
-#include <util/text-lookup.h>
 #include <util/platform.h>
 #include <util/source-profiler.h>
+#include <util/text-lookup.h>
 
 #include <QAction>
 #include <QApplication>
 #include <QDialog>
 #include <QFile>
-#include <QLabel>
 #include <QImage>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
@@ -521,8 +521,6 @@ void MyobsUiTest(OBSBasic *main)
 			at(500, [main, shot]() { shot(main, "notify"); });
 		} else if (name == "shot") {
 			at(0, [main, shot, arg]() { shot(main, arg); });
-		}
-		t += 1500;
 		} else if (name == "perf") {
 			/* perf:<seconds> logs per source / filter CPU and GPU render time (libobs source
 			 * profiler, includes the sources below a filter) and the process CPU use */
@@ -537,5 +535,7 @@ void MyobsUiTest(OBSBasic *main)
 			t += secs * 1000;
 		} else if (name == "program") {
 			at(0, [out, arg]() { SaveProgram(out + "/" + (arg.isEmpty() ? QString("program") : arg) + ".png"); });
+		}
+		t += 1500;
 	}
 }
