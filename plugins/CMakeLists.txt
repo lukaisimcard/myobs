@@ -90,6 +90,7 @@ add_core_module(myobs-vfx)
 add_core_module(myobs-sources)
 add_core_module(myobs-record)
 add_core_module(myobs-ntsc)
+add_core_module(myobs-vertical)
 add_core_module(nv-filters PLATFORMS WINDOWS)
 
 check_obs_browser()
