@@ -1,0 +1,374 @@
+/* myobs 3D Studio: editor state, viewport, outliner, properties and the Studio window. */
+#pragma once
+
+#include <QMainWindow>
+#include <QWidget>
+#include <QTreeWidget>
+#include <QTimer>
+#include <QPointer>
+#include <QElapsedTimer>
+#include <obs.hpp>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <vector>
+#include <string>
+#include <functional>
+
+#include "ed-doc.hpp"
+
+class QTabWidget;
+class QLabel;
+class QToolButton;
+class QDoubleSpinBox;
+class QCheckBox;
+class QLineEdit;
+class QVBoxLayout;
+
+namespace ed {
+
+class Editor;
+
+/* undo: JSON snapshots of the whole scene; edits with the same key within 800 ms coalesce */
+class Undo {
+public:
+	void reset(const std::string &state);
+	void push(const std::string &state, const std::string &label, const std::string &key = {});
+	bool canUndo() const { return pos_ > 0; }
+	bool canRedo() const { return pos_ + 1 < (int)states_.size(); }
+	const std::string *undo();
+	const std::string *redo();
+	std::string undoLabel() const { return canUndo() ? labels_[pos_] : std::string(); }
+	std::string redoLabel() const { return canRedo() ? labels_[pos_ + 1] : std::string(); }
+	int size() const { return (int)states_.size(); }
+	int pos() const { return pos_; }
+
+private:
+	std::vector<std::string> states_, labels_;
+	int pos_ = -1;
+	std::string lastKey_;
+	QElapsedTimer lastTime_;
+};
+
+/* overlay primitive in pixel space (device pixels are computed at draw time) */
+struct OLine {
+	float ax, ay, bx, by;
+	uint32_t color; /* 0xAABBGGRR (gs_color order) */
+	float width;
+};
+struct OTri {
+	float x[3], y[3];
+	uint32_t color;
+};
+
+enum class Op { None, Grab, Rotate, Scale };
+enum class GizmoMode { Move, Rotate, Scale, None };
+
+/* everything the graphics thread needs for one frame */
+struct DrawSnapshot {
+	struct m3d_view view;
+	bool valid = false;
+	uint32_t flags = M3D_RENDER_EDITOR;
+	std::vector<m3d_id> selected;
+	std::vector<OLine> lines; /* logical pixels */
+	std::vector<OTri> tris;
+	bool camFrame = false; /* letterbox of the camera output */
+	float frameX = 0, frameY = 0, frameW = 0, frameH = 0;
+	float logicalW = 1;
+	bool live = false; /* OBS sources in the scene: render every frame */
+	uint64_t revision = 0;
+	uint64_t serial = 0;
+};
+
+class Viewport : public QWidget {
+	Q_OBJECT
+public:
+	explicit Viewport(Editor *ed, QWidget *parent);
+	~Viewport() override;
+	QPaintEngine *paintEngine() const override { return nullptr; }
+
+	struct m3d_nav nav;
+	bool cameraView = false;   /* look through the active camera */
+	bool renderPreview = false; /* no overlays, final render */
+	bool emulateMMB = false;   /* Alt+LMB acts as MMB */
+	bool autoPersp = true;     /* axis views switch to ortho */
+	bool wasOrthoBeforeAxis = false;
+	float flySpeed = 3.0f;
+
+	void rebuild(); /* recompute the overlay snapshot (Qt thread) */
+	void destroyDisplay();
+	void frameSelected();
+	void frameAll();
+	void axisView(int preset);
+	void orbitStep(float yawDeg, float pitchDeg);
+	void toggleOrtho();
+	void toggleCameraView();
+	void alignCameraToView();
+	void startOp(Op op);
+	bool inOp() const { return op_ != Op::None; }
+	struct m3d_view currentView() const; /* logical size aspect */
+	bool project(const V3 &p, float &x, float &y) const;
+	Ray ray(float x, float y) const;
+	std::string opStatus() const;
+	QRectF sceneRect() const; /* where the scene image goes (camera view: letterboxed) */
+	bool isOrthoAxisView() const { return axisOrtho_; }
+	/* render what the viewport shows into a PNG (graphics thread via obs_enter_graphics) */
+	bool saveImage(const char *path, uint32_t w, uint32_t h);
+
+	/* test hooks: synthetic input in logical pixels */
+	void simKey(int key, Qt::KeyboardModifiers mods = Qt::NoModifier);
+	void simMove(float x, float y);
+	void simButton(Qt::MouseButton b, bool down, float x, float y, Qt::KeyboardModifiers mods = Qt::NoModifier);
+	void simWheel(float x, float y, int delta, Qt::KeyboardModifiers mods = Qt::NoModifier);
+
+signals:
+	void statusText(const QString &s);
+	void viewChanged();
+
+protected:
+	void showEvent(QShowEvent *e) override;
+	void hideEvent(QHideEvent *e) override;
+	void resizeEvent(QResizeEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+	void mouseReleaseEvent(QMouseEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
+	void wheelEvent(QWheelEvent *e) override;
+	void keyPressEvent(QKeyEvent *e) override;
+	void keyReleaseEvent(QKeyEvent *e) override;
+	void focusOutEvent(QFocusEvent *e) override;
+	bool event(QEvent *e) override;
+
+private:
+	Editor *ed_;
+	obs_display_t *display_ = nullptr;
+	std::mutex mtx_;
+	DrawSnapshot snap_;
+	/* graphics thread only */
+	m3d_renderer *renderer_ = nullptr;
+	gs_vertbuffer_t *vb_ = nullptr;
+	size_t vbCap_ = 0, lastN_ = 0;
+	DrawSnapshot frame_;
+	gs_texture_t *lastTex_ = nullptr;
+	uint64_t lastRev_ = ~0ull, lastSerial_ = 0, serial_ = 0;
+	uint32_t lastW_ = 0, lastH_ = 0;
+	bool axisOrtho_ = false;
+	V3 gizmoPivot_;
+	std::string opInfo_;
+
+	enum class Nav { None, Orbit, Pan, Zoom, Fly, RmbPending, LmbPending, Box, Gizmo };
+	Nav navMode_ = Nav::None;
+	QPointF last_, press_, mouse_;
+	Qt::KeyboardModifiers pressMods_;
+	bool fly_[6] = {}; /* w a s d q e */
+	bool flyFast_ = false;
+	QTimer flyTimer_;
+	QElapsedTimer flyClock_;
+
+	struct Orig {
+		m3d_id id;
+		Xf local;
+		V3 wpos;
+		Quat wrot;
+		V3 wscl;
+		M4 parentW, parentInv;
+		Quat parentRot;
+	};
+	Op op_ = Op::None;
+	int axis_ = -1;          /* -1 free, 0..2 */
+	bool plane_ = false;     /* Shift+axis: the two other axes */
+	int axisPresses_ = 0;    /* second press switches global/local */
+	std::string typed_;
+	std::vector<Orig> orig_;
+	V3 pivot_;
+	QPointF opStart_;
+	float opStartAngle_ = 0, opStartDist_ = 1;
+	float opAngleAcc_ = 0, opPrevAngle_ = 0;
+	bool opGizmo_ = false; /* started by dragging a gizmo handle: release confirms */
+	int hover_ = -1;
+
+	void createDisplay();
+	static void drawCb(void *p, uint32_t cx, uint32_t cy);
+	void draw(uint32_t cx, uint32_t cy, bool forceRender);
+	void afterOrbit();
+	void drawOverlay(const DrawSnapshot &s, float sx, float sy);
+	void buildGizmo(DrawSnapshot &s);
+	void buildOpHelpers(DrawSnapshot &s);
+	int gizmoHit(float x, float y);
+	bool orientation(Quat &q) const; /* gizmo / constraint axes */
+	V3 constraintAxis(int a) const;
+	void applyOp();
+	void confirmOp();
+	void cancelOp();
+	void flyTick();
+	void selectAt(float x, float y, bool extend);
+	void boxSelect(const QRectF &r, bool extend);
+	float worldPerPixel(const V3 &p) const;
+	bool handleKey(int key, Qt::KeyboardModifiers mods, bool keypad, bool autoRepeat);
+	void pressAt(Qt::MouseButton b, QPointF pos, Qt::KeyboardModifiers mods);
+	void releaseAt(Qt::MouseButton b, QPointF pos, Qt::KeyboardModifiers mods);
+	void moveTo(QPointF pos, Qt::KeyboardModifiers mods);
+	void wheelAt(int delta, Qt::KeyboardModifiers mods);
+	void leaveCameraView();
+	void changed();
+	bool flyActive() const { return navMode_ == Nav::Fly; }
+};
+
+class Outliner : public QTreeWidget {
+	Q_OBJECT
+public:
+	explicit Outliner(Editor *ed, QWidget *parent);
+	void refresh();
+	void syncSelection();
+
+protected:
+	void dropEvent(QDropEvent *e) override;
+	void contextMenuEvent(QContextMenuEvent *e) override;
+	void keyPressEvent(QKeyEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+
+private:
+	Editor *ed_;
+	bool updating_ = false;
+	std::string sig_;
+};
+
+class PropertiesPanel : public QWidget {
+	Q_OBJECT
+public:
+	explicit PropertiesPanel(Editor *ed, QWidget *parent);
+	void refresh(bool force = false);
+	void refreshTransform();
+
+private:
+	Editor *ed_;
+	QTabWidget *tabs_;
+	QWidget *objPage_ = nullptr, *dataPage_ = nullptr, *matPage_ = nullptr, *worldPage_ = nullptr;
+	QDoubleSpinBox *tf_[9] = {};
+	m3d_id shown_ = 0;
+	int shownKind_ = -1;
+	bool updating_ = false;
+	bool worldBuilt_ = false;
+	struct Field {
+		bool env;
+		std::function<void(obs_data_t *)> load;
+	};
+	std::vector<Field> fields_;
+	QVBoxLayout *objLay_ = nullptr, *dataLay_ = nullptr, *matLay_ = nullptr, *worldLay_ = nullptr;
+	void clearLayout(QVBoxLayout *l);
+	void loadValues();
+	friend struct FormBuilder;
+	void buildObject(QVBoxLayout *l, const NodeInfo &n);
+	void buildData(QVBoxLayout *l, const NodeInfo &n);
+	void buildMaterial(QVBoxLayout *l, const NodeInfo &n);
+	void buildWorld();
+	void writeTransform();
+};
+
+/* one editor per 3D scene source */
+class Editor : public QObject {
+	Q_OBJECT
+public:
+	explicit Editor(obs_source_t *src);
+	~Editor() override;
+	Doc doc;
+	Undo undo;
+	std::set<m3d_id> selection;
+	m3d_id active = 0;
+	std::vector<NodeInfo> cache;
+	uint64_t cacheRev = ~0ull;
+	bool snapping = false;
+	bool localOrientation = false;
+	GizmoMode gizmo = GizmoMode::Move;
+	Viewport *viewport = nullptr;
+	V3 cursor; /* 3D cursor: new objects go here */
+
+	const NodeInfo *find(m3d_id id) const;
+	void select(m3d_id id, bool extend = false);
+	void setSelection(const std::set<m3d_id> &ids, m3d_id act);
+	void clearSelection();
+	bool isLocked(m3d_id id) const;
+	/* record an undo step after an edit, notify widgets */
+	void commit(const std::string &label, const std::string &key = {});
+	void doUndo();
+	void doRedo();
+	void refreshCache(bool force = false);
+	/* selection without nodes whose ancestor is also selected (for transforms) */
+	std::vector<m3d_id> topSelection() const;
+
+	m3d_id addPrimitive(int prim);
+	m3d_id addLight(int type);
+	m3d_id addCamera();
+	m3d_id addEmpty();
+	m3d_id addLayer(const char *sourceName);
+	void addLayerDialog(QWidget *parent);
+	void importModelDialog(QWidget *parent);
+	m3d_id importModel(const char *path);
+	void duplicateSelected();
+	void deleteSelected();
+	void hideSelected(bool unselected = false);
+	void unhideAll();
+	void groupSelected();
+	void setActiveCamera(m3d_id id);
+	void startPolling(bool on);
+	void addSourceMenu(class QMenu *m);
+	bool hasLiveContent() const { return live_; }
+	void populateAddMenu(class QMenu *m, QWidget *parent);
+	void populateObjectMenu(class QMenu *m, QWidget *parent);
+
+signals:
+	void sceneChanged();
+	void selectionChanged();
+	void undoChanged();
+	void statusMessage(const QString &s);
+
+private:
+	QTimer poll_;
+	bool live_ = false;
+	QString lastDir_;
+	m3d_id placeNew(m3d_id id, const char *label);
+};
+
+class StudioWindow : public QMainWindow {
+	Q_OBJECT
+public:
+	explicit StudioWindow(obs_source_t *src);
+	~StudioWindow() override;
+	Editor *editor() const { return ed_.get(); }
+	obs_source_t *source() const { return ed_->doc.source(); }
+	Viewport *viewport() const { return vp_; }
+	Outliner *outliner() const { return outliner_; }
+
+protected:
+	void closeEvent(QCloseEvent *e) override;
+	void showEvent(QShowEvent *e) override;
+	void hideEvent(QHideEvent *e) override;
+	void changeEvent(QEvent *e) override;
+
+private:
+	std::unique_ptr<Editor> ed_;
+	Viewport *vp_ = nullptr;
+	Outliner *outliner_ = nullptr;
+	PropertiesPanel *props_ = nullptr;
+	QLabel *status_ = nullptr, *viewLabel_ = nullptr;
+	QToolButton *modeBtns_[4] = {};
+	QToolButton *camBtn_ = nullptr, *renderBtn_ = nullptr, *snapBtn_ = nullptr, *localBtn_ = nullptr,
+		    *orthoBtn_ = nullptr;
+	class QAction *undoAct_ = nullptr, *redoAct_ = nullptr, *mmbAct_ = nullptr, *autoPerspAct_ = nullptr;
+	QString filePath_;
+	void buildMenus();
+	void buildHeader();
+	void syncHeader();
+	void saveState_();
+	void restoreState_();
+	void fileNew();
+	void fileOpen();
+	void fileSave(bool as);
+};
+
+const char *T(const char *key); /* UI string (locale or built-in English) */
+StudioWindow *OpenStudio(obs_source_t *src); /* nullptr: selected or first 3D scene, creates one if none */
+void CollectVideoSources(std::vector<std::string> &out, obs_source_t *self);
+StudioWindow *FindStudio(obs_source_t *src);
+void CloseAllStudios();
+
+} // namespace ed
