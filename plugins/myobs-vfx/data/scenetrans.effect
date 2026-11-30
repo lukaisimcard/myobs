@@ -1,0 +1,106 @@
+/*
+ * myobs Scene Transition: base A->B blend (fade / wipe / slide / zoom) under an overlay scene,
+ * plus an opacity draw for the overlay itself (premultiplied).
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d tex_a;
+uniform texture2d tex_b;
+uniform texture2d image;
+uniform float progress = 0.0;  /* 0 = all A, 1 = all B */
+uniform int mode = 0;          /* 0 fade, 1 wipe, 2 slide, 3 push, 4 zoom */
+uniform float2 dir = {1.0, 0.0};
+uniform float softness = 0.1;
+uniform float opacity = 1.0;
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+bool inside(float2 uv)
+{
+	return uv.x >= 0.0 && uv.y >= 0.0 && uv.x <= 1.0 && uv.y <= 1.0;
+}
+
+float4 samp_a(float2 uv)
+{
+	return inside(uv) ? tex_a.Sample(def_sampler, uv) : float4(0.0, 0.0, 0.0, 0.0);
+}
+
+float4 samp_b(float2 uv)
+{
+	return inside(uv) ? tex_b.Sample(def_sampler, uv) : float4(0.0, 0.0, 0.0, 0.0);
+}
+
+float4 PSMix(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float p = saturate(progress);
+	if (mode == 1) {
+		/* wipe: B is revealed along dir with a soft edge */
+		float s = dot(uv - 0.5, dir) / (abs(dir.x) + abs(dir.y)) + 0.5; /* 0..1 along dir */
+		float e = p * (1.0 + softness) - softness;
+		float m = saturate((e - s) / max(softness, 0.0001) + 1.0);
+		m = p >= 1.0 ? 1.0 : (p <= 0.0 ? 0.0 : m);
+		return lerp(tex_a.Sample(def_sampler, uv), tex_b.Sample(def_sampler, uv), m);
+	} else if (mode == 2) {
+		/* slide: B slides in over A */
+		float2 buv = uv + dir * (1.0 - p);
+		float4 b = samp_b(buv);
+		float4 a = tex_a.Sample(def_sampler, uv);
+		return b + a * (1.0 - b.a);
+	} else if (mode == 3) {
+		/* push: B pushes A out */
+		float2 auv = uv - dir * p;
+		float2 buv = uv + dir * (1.0 - p);
+		float4 b = samp_b(buv);
+		float4 a = samp_a(auv);
+		return b + a * (1.0 - b.a);
+	} else if (mode == 4) {
+		/* zoom: A zooms in and fades, B zooms from small */
+		float za = 1.0 + p * 1.5;
+		float zb = 0.4 + 0.6 * p;
+		float4 a = samp_a((uv - 0.5) / za + 0.5);
+		float4 b = samp_b((uv - 0.5) / zb + 0.5);
+		return lerp(a, b, smoothstep(0.0, 1.0, p));
+	}
+	return lerp(tex_a.Sample(def_sampler, uv), tex_b.Sample(def_sampler, uv), p);
+}
+
+float4 PSOverlay(VertData v_in) : TARGET
+{
+	return image.Sample(def_sampler, v_in.uv) * opacity;
+}
+
+technique Mix
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSMix(v_in);
+	}
+}
+
+technique Overlay
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSOverlay(v_in);
+	}
+}

@@ -130,6 +130,11 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
   breathing zoom, step bob, camera weight.
 - **Stroke / Glow / Shadow** (myobs-vfx): outline from the alpha edge (inner, outer, center; solid, gradient or
   animated rainbow), inner/outer glow (pulse, react to audio), drop shadow. Test: `python myobs/scripts/sgs_test.py`.
+- **Scene Transition** (myobs-vfx, like Exeldro's Scene as Transition): plays any scene or source on top of the
+  transition (it goes live, media restarts, its audio mixes in), cut point, cut/fade/wipe/slide/push/zoom underneath,
+  overlay fade in/out, fixed or frontend duration. **Time Warp Scan** filter: a glowing line sweeps
+  down/up/left/right freezing pixels behind it; hotkey/buttons, start on load/scene live/shown, hold, reset or loop.
+  Test: `python myobs/scripts/scenetrans_timewarp_test.py`.
 - **Control docks** (frontend/myobs): Downstream Keyer (overlay scenes on air over every scene, show/hide hotkeys, fade),
   Scene Notes (rich text per scene), Auto Scene Switcher (rules: window, idle, time, audio level, media end).
 - **Source Record** filter (plugins/myobs-record): records one source to its own file (own encoder at the

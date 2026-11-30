@@ -87,8 +87,8 @@ OBS merges stay easy.
 | Scale to Sound | Scale to Sound (beat or level) | **done** |
 | Zoominator | Mouse Zoom | **done** |
 | Stroke Glow Shadow | Stroke, Glow, Shadow (audio react) | **done** |
-| Scene as Transition | Scene Transition | in progress |
-| Time Warp Scan | Time Warp Scan filter | in progress |
+| Scene as Transition | Scene Transition | **done** |
+| Time Warp Scan | Time Warp Scan filter | **done** |
 | Downstream Keyer | Downstream Keyer dock | **done** |
 | Scene Notes Dock | Scene Notes dock | **done** |
 | Advanced Scene Switcher | Auto Scene Switcher dock | **done** |

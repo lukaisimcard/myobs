@@ -1,0 +1,80 @@
+/*
+ * myobs Time Warp Scan: a line sweeps across the source; pixels behind it freeze.
+ * Accum keeps the frozen frame up to date, Draw shows frozen/live split plus the line.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;   /* live frame */
+uniform texture2d frozen;  /* frozen frame so far */
+uniform float2 axis = {0.0, 1.0};
+uniform float axis_off = 0.0;
+uniform float extent = 1.0;      /* px along the scan axis */
+uniform float prev_pos = 0.0;
+uniform float scan_pos = 0.0;   /* line position */
+uniform float frozen_pos = 0.0; /* everything before this is frozen */
+uniform float line_width = 4.0;  /* px */
+uniform float line_glow = 12.0;  /* px */
+uniform float4 line_color = {0.0, 1.0, 1.0, 1.0};
+uniform float line_alpha = 1.0;
+
+sampler_state point_clamp {
+	Filter   = Point;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float scan_coord(float2 uv)
+{
+	return dot(uv, axis) + axis_off;
+}
+
+float4 PSAccum(VertData v_in) : TARGET
+{
+	float s = scan_coord(v_in.uv);
+	if (s < prev_pos)
+		return frozen.Sample(point_clamp, v_in.uv);
+	return image.Sample(point_clamp, v_in.uv);
+}
+
+float4 PSDraw(VertData v_in) : TARGET
+{
+	float s = scan_coord(v_in.uv);
+	float4 c = s < frozen_pos ? frozen.Sample(point_clamp, v_in.uv) : image.Sample(point_clamp, v_in.uv);
+	float d = abs(s - scan_pos) * extent;
+	float core = saturate(line_width * 0.5 - d + 0.5);
+	float glow = line_glow > 0.0 ? exp(-d * d / (line_glow * line_glow * 0.25)) * 0.6 : 0.0;
+	float a = saturate(max(core, glow) * line_color.a * line_alpha);
+	float3 rgb = line_color.rgb + glow * (1.0 - core) * 0.25;
+	return float4(rgb * a, a) + c * (1.0 - a);
+}
+
+technique Accum
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSAccum(v_in);
+	}
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSDraw(v_in);
+	}
+}
