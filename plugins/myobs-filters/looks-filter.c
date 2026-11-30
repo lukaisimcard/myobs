@@ -226,6 +226,12 @@ static void looks_render(void *data, gs_effect_t *effect)
 		return;
 	}
 
+	/* nothing to draw: no grading (intensity 0 or a custom look without a LUT) and no split line */
+	if (!f->split && (f->intensity <= 0.0f || (f->look == LOOK_CUSTOM_LUT && !f->lut))) {
+		obs_source_skip_video_filter(f->context);
+		return;
+	}
+
 	if (!obs_source_process_filter_begin(f->context, GS_RGBA, OBS_NO_DIRECT_RENDERING))
 		return;
 

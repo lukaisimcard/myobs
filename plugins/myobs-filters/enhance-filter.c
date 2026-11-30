@@ -165,6 +165,19 @@ static bool render_denoise(struct enhance_filter *f, uint32_t cx, uint32_t cy)
 	return true;
 }
 
+static void set_enhance_params(struct enhance_filter *f, uint32_t cx, uint32_t cy)
+{
+	struct vec2 texel;
+	vec2_set(&texel, 1.0f / (float)cx, 1.0f / (float)cy);
+	gs_effect_set_vec2(f->p_texel, &texel);
+	gs_effect_set_float(f->p_exposure, f->exposure);
+	gs_effect_set_float(f->p_shadows, f->shadows);
+	gs_effect_set_float(f->p_smoothing, f->smoothing);
+	gs_effect_set_float(f->p_radius, f->radius);
+	gs_effect_set_float(f->p_skin_only, f->skin_only ? 1.0f : 0.0f);
+	gs_effect_set_float(f->p_sharpen, f->sharpen);
+}
+
 static void enhance_render(void *data, gs_effect_t *effect)
 {
 	UNUSED_PARAMETER(effect);
@@ -175,6 +188,26 @@ static void enhance_render(void *data, gs_effect_t *effect)
 
 	if (!cx || !cy || myobs_source_is_hdr(f->context)) {
 		obs_source_skip_video_filter(f->context);
+		return;
+	}
+
+	const bool denoise = f->temporal > 0.0f;
+	if (!denoise) {
+		/* history is not updated: do not blend with a stale frame when turned on again */
+		f->history_valid = false;
+		/* all off: the Enhance pass is an identity */
+		if (f->smoothing <= 0.0f && f->sharpen <= 0.0f && f->shadows <= 0.0f && f->exposure == 1.0f) {
+			obs_source_skip_video_filter(f->context);
+			return;
+		}
+		/* no denoise: the Denoise pass would only copy the source, enhance it directly */
+		if (!obs_source_process_filter_begin(f->context, GS_RGBA, OBS_NO_DIRECT_RENDERING))
+			return;
+		set_enhance_params(f, cx, cy);
+		gs_blend_state_push();
+		gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+		obs_source_process_filter_tech_end(f->context, f->effect, cx, cy, "Enhance");
+		gs_blend_state_pop();
 		return;
 	}
 
@@ -190,16 +223,8 @@ static void enhance_render(void *data, gs_effect_t *effect)
 	if (!tex)
 		return;
 
-	struct vec2 texel;
-	vec2_set(&texel, 1.0f / (float)cx, 1.0f / (float)cy);
 	gs_effect_set_texture(f->p_image, tex);
-	gs_effect_set_vec2(f->p_texel, &texel);
-	gs_effect_set_float(f->p_exposure, f->exposure);
-	gs_effect_set_float(f->p_shadows, f->shadows);
-	gs_effect_set_float(f->p_smoothing, f->smoothing);
-	gs_effect_set_float(f->p_radius, f->radius);
-	gs_effect_set_float(f->p_skin_only, f->skin_only ? 1.0f : 0.0f);
-	gs_effect_set_float(f->p_sharpen, f->sharpen);
+	set_enhance_params(f, cx, cy);
 
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
