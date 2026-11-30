@@ -75,3 +75,7 @@ New work is handed out by DM. Do not add todos to your lane (that spawns duplica
 ## Performance rule (user request)
 Keep every plugin, effect and the frontend as fast as possible without lowering quality: no per-frame allocations or texture re-creation, skip work when the filter is disabled / source not visible / setting at zero, cache uniforms and resources, use the GPU, keep AI and heavy work off the render and audio threads, avoid redundant render passes, only shrink resolution where it is visually identical. Measure ms per frame at 1080p before and after and report it.
 
+
+## Gaming rule (user request)
+myobs must not make games lag. Zero cost when unused: filters/sources/docks/editors that are not visible or not live do no rendering, no inference and no polling. No busy loops; worker threads sleep on events; background threads below normal priority; never block the graphics thread (uploads in small chunks, no sync readbacks on the hot path, double-buffered stage surfaces). Editor viewports render only when visible and when something changed. Report idle CPU % and GPU ms of your feature with a game-like load in mind.
+
