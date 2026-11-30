@@ -1,0 +1,124 @@
+// myobs-ai compositing shaders (values are the source's nonlinear sRGB, sRGB framebuffer conversion is off)
+
+uniform float4x4 ViewProj;
+uniform texture2d image;   // source (straight alpha)
+uniform texture2d mask;    // R8 foreground mask
+uniform texture2d bgtex;   // blurred background (weighted, RGBA16F) or replacement image
+uniform float2 texel;      // blur step in uv
+uniform float lo;          // feather window on the mask
+uniform float hi;
+uniform float invert;
+uniform float4 color;      // replacement / key color (straight alpha)
+uniform float4 uvxf;       // replacement image uv = uv * xy + zw
+uniform float4 gain_amount; // low-light: x = strength
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData v_out;
+	v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	v_out.uv  = v_in.uv;
+	return v_out;
+}
+
+float fg_alpha(float2 uv)
+{
+	float m = mask.Sample(def_sampler, uv).r;
+	float a = smoothstep(lo, hi, m);
+	return lerp(a, 1.0 - a, invert);
+}
+
+// premultiplied output of src over bg (both straight), person alpha a
+float4 over(float4 src, float4 bg, float a)
+{
+	float3 pm = lerp(bg.rgb * bg.a, src.rgb * src.a, a);
+	float al = lerp(bg.a, src.a, a);
+	return float4(pm, al);
+}
+
+float4 PSRemove(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv);
+	float a = fg_alpha(v_in.uv) * c.a;
+	return float4(c.rgb * a, a);
+}
+
+// background-weighted color for the halo-free blur: rgb * w, w (w = how much background the pixel is)
+float4 PSWeight(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv);
+	float w = (1.0 - fg_alpha(v_in.uv)) * c.a;
+	w = w * w * (3.0 - 2.0 * w);
+	return float4(c.rgb * w, w);
+}
+
+float4 PSBlur(VertData v_in) : TARGET
+{
+	float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+	float wsum = 0.0;
+	for (int i = -12; i <= 12; i++) {
+		float x = (float)i / 12.0;
+		float g = exp(-x * x * 4.5); // sigma = radius / 3
+		acc += image.Sample(def_sampler, v_in.uv + texel * (float)i) * g;
+		wsum += g;
+	}
+	return acc / wsum;
+}
+
+float4 PSBlurComposite(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv);
+	float4 b = bgtex.Sample(def_sampler, v_in.uv);
+	// normalized weighted blur; deep inside the person (no background nearby) fall back to the source
+	float3 bg = b.a > 0.002 ? b.rgb / b.a : c.rgb;
+	float k = saturate(b.a * 50.0);
+	bg = lerp(c.rgb, bg, k);
+	return over(c, float4(bg, c.a), fg_alpha(v_in.uv));
+}
+
+float4 PSColorComposite(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv);
+	return over(c, color, fg_alpha(v_in.uv));
+}
+
+float4 PSImageComposite(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv);
+	float4 b = bgtex.Sample(def_sampler, v_in.uv * uvxf.xy + uvxf.zw);
+	return over(c, b, fg_alpha(v_in.uv));
+}
+
+float4 PSMask(VertData v_in) : TARGET
+{
+	float a = fg_alpha(v_in.uv);
+	return float4(a, a, a, 1.0);
+}
+
+// low-light: multiply by the upsampled per-pixel gain from the enhancement network
+float4 PSGain(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv);
+	float3 g = bgtex.Sample(def_sampler, v_in.uv).rgb;
+	float3 rgb = saturate(c.rgb * lerp(float3(1.0, 1.0, 1.0), g, gain_amount.x));
+	return float4(rgb * c.a, c.a);
+}
+
+technique Remove { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSRemove(v_in); } }
+technique Weight { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSWeight(v_in); } }
+technique Blur { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSBlur(v_in); } }
+technique BlurComposite { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSBlurComposite(v_in); } }
+technique ColorComposite { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSColorComposite(v_in); } }
+technique ImageComposite { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSImageComposite(v_in); } }
+technique Mask { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSMask(v_in); } }
+technique Gain { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSGain(v_in); } }
