@@ -162,6 +162,11 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
   320x180 to 1280x720 in about 28 ms on an RTX 3060 Ti.
 - **AI Noise Removal** (myobs-ai): DeepFilterNet 3 (MIT/Apache) streaming, 1 CPU thread, 3.6 ms per 10 ms, 20 ms
   latency; noise floor -41 dBFS down to about -75 dBFS in the test.
+- **myobs Black theme** (default, Yami_myobs_Black.ovt): near-black layers, 1px borders, violet accent, uppercase dock titles,
+  accent primary buttons, red when live. Old teal theme kept. Existing users on the old default are switched once (MyobsTheme.cpp).
+- **Categories** (MyobsCategories.cpp): Add Filter menu with search, Recently used and submenus (AI, VFX and Motion, Retro / NTSC,
+  Color and Looks, Keying and Masks, Blur and Sharpen, Webcam, Transform and Crop, Audio, Other); Add Source list grouped with
+  search; Ctrl+K Add Filter / Add Source entries.
 - **Control docks** (frontend/myobs): Downstream Keyer (overlay scenes on air over every scene, show/hide hotkeys, fade),
   Scene Notes (rich text per scene), Auto Scene Switcher (rules: window, idle, time, audio level, media end).
 - **More docks and tools** (frontend/myobs): Quick Access (search every source, properties/filters/interact, favourites),
