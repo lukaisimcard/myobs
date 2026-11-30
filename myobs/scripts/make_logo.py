@@ -28,10 +28,10 @@ MIRROR = True      # swirl the other way
 
 # geometry in units of the logo radius (shared with make_logo_svg.py)
 DISC_R = 0.985
-RING_R, RING_HALF_W = 0.885, 0.045
-BLADE_GAP_R = 0.80             # blades stay inside this radius
-BODY_DIST, BODY_R = 0.355, 0.335
-BITE_DIST, BITE_R, BITE_TURN_DEG = 0.42, 0.255, 38.0
+RING_R, RING_HALF_W = 0.875, 0.055
+BLADE_GAP_R = 0.78             # blades stay inside this radius
+BODY_DIST, BODY_R = 0.38, 0.315
+BITE_DIST, BITE_R, BITE_TURN_DEG = 0.43, 0.275, 40.0
 
 
 def coverage(d, aa):
