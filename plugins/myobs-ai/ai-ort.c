@@ -292,10 +292,14 @@ struct ai_session *ai_session_create(const char *model_path, bool use_gpu, int a
 		s->threads = cores >= 8 ? 4 : (cores >= 4 ? 2 : 1);
 	}
 	bool ok = false;
+	/* several filters creating (DirectML) sessions at the same moment can crash the runtime: one at a time */
+	static pthread_mutex_t create_mutex = PTHREAD_MUTEX_INITIALIZER;
+	pthread_mutex_lock(&create_mutex);
 	if (use_gpu && g_dml)
 		ok = build(s, true);
 	if (!ok)
 		ok = build(s, false);
+	pthread_mutex_unlock(&create_mutex);
 	if (!ok) {
 		bfree(s->path);
 		bfree(s);

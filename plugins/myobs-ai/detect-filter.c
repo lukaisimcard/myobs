@@ -626,7 +626,17 @@ static void dt_video_render(void *data, gs_effect_t *effect)
 	}
 	int want_h = f->proc_height > 0 ? f->proc_height : dt_model_input_height(f->params.model);
 	uint32_t pw, ph;
-	ai_capture_size(cx, cy, (uint32_t)want_h, &pw, &ph);
+	const long miw = f->model_in_w, mih = f->model_in_h;
+	if (f->proc_height <= 0 && miw > 0 && mih > 0) {
+		/* the GPU does the letterbox resize: the worker then only converts bytes to floats */
+		const float s = fminf((float)miw / (float)cx, (float)mih / (float)cy);
+		pw = (uint32_t)floorf((float)cx * s);
+		ph = (uint32_t)floorf((float)cy * s);
+		pw = pw < 16 ? 16 : pw;
+		ph = ph < 16 ? 16 : ph;
+	} else {
+		ai_capture_size(cx, cy, (uint32_t)want_h, &pw, &ph);
+	}
 	const bool feed = f->fed_tick != f->ticks && (f->frames++ % (uint64_t)f->every_n) == 0;
 	f->fed_tick = f->ticks;
 	gs_texture_t *src = ai_capture_render(&f->cap, cx, cy, pw, ph, feed);

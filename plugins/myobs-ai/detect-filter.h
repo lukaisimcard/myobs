@@ -132,6 +132,7 @@ struct detect_filter {
 	uint64_t frames, ticks, fed_tick;
 	uint32_t src_w, src_h;
 	int every_n, proc_height;
+	volatile long model_in_w, model_in_h; /* set by the worker once the detector is open: capture at exactly that fit */
 	bool tracker_on;
 	float max_lost;
 	int min_hits;

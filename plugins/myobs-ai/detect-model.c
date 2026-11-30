@@ -244,10 +244,33 @@ static float letterbox(struct detect_filter *f, const uint8_t *rgba, uint32_t w,
 		nw = W;
 	if (nh > H)
 		nh = H;
+	const size_t plane = (size_t)W * H;
+	if (nw == w && nh == h) {
+		/* the capture is already at the letterbox size (GPU resize): bytes to planar floats via a table */
+		float lut[256];
+		for (int i = 0; i < 256; i++)
+			lut[i] = (float)i * scale;
+		float *d0 = dst + plane * (size_t)(bgr ? 2 : 0), *d1 = dst + plane, *d2 = dst + plane * (size_t)(bgr ? 0 : 2);
+		for (uint32_t y = 0; y < H; y++) {
+			const size_t o = (size_t)y * W;
+			uint32_t x = 0;
+			if (y < h) {
+				const uint8_t *px = rgba + (size_t)y * stride;
+				for (; x < w; x++, px += 4) {
+					d0[o + x] = lut[px[0]];
+					d1[o + x] = lut[px[1]];
+					d2[o + x] = lut[px[2]];
+				}
+			}
+			for (; x < W; x++)
+				d0[o + x] = d1[o + x] = d2[o + x] = pad;
+		}
+		return 1.0f;
+	}
 	f->w.tensor2 = grow(f->w.tensor2, &f->w.tensor2_cap, (size_t)nw * nh * 3);
 	float *tmp = f->w.tensor2;
 	ai_rgba_to_tensor(rgba, w, h, stride, tmp, nw, nh, true, scale, 0.0f);
-	const size_t plane = (size_t)W * H, splane = (size_t)nw * nh;
+	const size_t splane = (size_t)nw * nh;
 	for (int c = 0; c < 3; c++) {
 		float *d = dst + plane * (size_t)c;
 		const float *sp = tmp + splane * (size_t)(bgr ? 2 - c : c);
@@ -350,6 +373,8 @@ static void run_objects(struct detect_filter *f, const uint8_t *rgba, uint32_t w
 	const bool custom = p->model == DT_MODEL_CUSTOM;
 	const bool bgr = custom ? p->custom_bgr : true;
 	const float scale = custom ? p->custom_scale : 1.0f;
+	f->model_in_w = (long)iw;
+	f->model_in_h = (long)ih;
 
 	uint64_t t0 = os_gettime_ns();
 	wk->tensor = grow(wk->tensor, &wk->tensor_cap, (size_t)iw * ih * 3);
@@ -450,6 +475,10 @@ static void run_faces(struct detect_filter *f, const uint8_t *rgba, uint32_t w, 
 	struct dt_worker *wk = &f->w;
 	struct ai_session *s = wk->face;
 	int64_t ih = s->in_shape[0][2] > 0 ? s->in_shape[0][2] : 640, iw = s->in_shape[0][3] > 0 ? s->in_shape[0][3] : 640;
+	if (!wk->p.objects) {
+		f->model_in_w = (long)iw;
+		f->model_in_h = (long)ih;
+	}
 	uint64_t t0 = os_gettime_ns();
 	wk->tensor = grow(wk->tensor, &wk->tensor_cap, (size_t)iw * ih * 3);
 	const float sc = letterbox(f, rgba, w, h, stride, wk->tensor, (uint32_t)iw, (uint32_t)ih, true, 1.0f, 0.0f);
