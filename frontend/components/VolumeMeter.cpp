@@ -863,6 +863,21 @@ void VolumeMeter::paintEvent(QPaintEvent *)
 		}
 	}
 
+	/* myobs: glossy two-tone bars with the Aero Dark theme (MyobsTheme.cpp sets myobsGloss) */
+	if (property("myobsGloss").toBool()) {
+		for (int channelNr = 0; channelNr < displayNrAudioChannels; channelNr++) {
+			int channelOffset = channelNr * (meterThickness + 1);
+			QRect r = vertical ? QRect(channelOffset, 0, meterThickness, meterLength)
+					   : QRect(meterStart, channelOffset, meterLength, meterThickness);
+			QLinearGradient g(r.topLeft(), vertical ? r.topRight() : r.bottomLeft());
+			g.setColorAt(0.0, QColor(255, 255, 255, 110));
+			g.setColorAt(0.45, QColor(255, 255, 255, 35));
+			g.setColorAt(0.5, QColor(0, 0, 0, 30));
+			g.setColorAt(1.0, QColor(0, 0, 0, 0));
+			painter.fillRect(r, g);
+		}
+	}
+
 	lastRedrawTime = ts;
 }
 

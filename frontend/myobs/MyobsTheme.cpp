@@ -1,6 +1,10 @@
 /* myobs: theme helpers.
- * - Moves users who still run the old default theme (com.myobs.Yami.Myobs) to the new default
- *   "myobs Black" once. Anyone who picks the old theme again afterwards keeps it.
+ * - Moves users on the old teal default (com.myobs.Yami.Myobs) or on myobs Black to the new default
+ *   "myobs Aero Dark" once, unless they picked that theme by hand (myobs/ThemeByHand).
+ * - Aero Glass (Tools menu, default on with Aero Dark, off with other themes): real DWM acrylic
+ *   on window title bars (Win11) and blur behind popup menus (Win10/11). The main window client
+ *   area stays opaque: a translucent main window would break the D3D preview swap chain.
+ * - Glossy volume meters with Aero Dark (VolumeMeter reads the myobsGloss property).
  * - With myobs Black, dock titles are drawn in small caps (uppercase, slightly spaced). Qt style
  *   sheets can't transform text, so the dock font gets the capitalization and the dock contents
  *   are reset to mixed case.
@@ -10,16 +14,24 @@
 
 #include <obs-frontend-api.h>
 
+#include <QAction>
 #include <QApplication>
 #include <QDialog>
 #include <QDockWidget>
 #include <QListWidget>
+#include <QMenu>
 #include <QMenuBar>
 #include <QPointer>
 #include <QStyle>
 #include <QTimer>
+#include <QToolTip>
 
 #include <functional>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 using namespace std;
 
@@ -27,11 +39,203 @@ namespace {
 
 constexpr const char *kOldDefault = "com.myobs.Yami.Myobs";
 constexpr const char *kBlack = "com.myobs.Yami.Black";
+constexpr const char *kAero = "com.myobs.Yami.Aero";
+
+bool ThemeActive(const char *id)
+{
+	OBSTheme *t = App()->GetTheme();
+	return t && t->id.startsWith(id);
+}
 
 bool BlackThemeActive()
 {
-	OBSTheme *t = App()->GetTheme();
-	return t && t->id.startsWith(kBlack);
+	return ThemeActive(kBlack);
+}
+
+bool AeroThemeActive()
+{
+	return ThemeActive(kAero);
+}
+
+/* Aero Glass: user setting (default on), only effective with Aero Dark */
+bool GlassWanted()
+{
+	return AeroThemeActive() && config_get_bool(App()->GetUserConfig(), "myobs", "AeroGlass");
+}
+
+#ifdef _WIN32
+/* DWM / user32 entry points loaded at runtime (no link changes, missing on old Windows is fine) */
+using DwmSetWindowAttributeFn = HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD);
+struct AccentPolicy {
+	int state;
+	int flags;
+	DWORD gradient; /* ABGR */
+	int animation;
+};
+struct WinCompAttrData {
+	int attrib;
+	PVOID data;
+	SIZE_T size;
+};
+using SetWindowCompositionAttributeFn = BOOL(WINAPI *)(HWND, WinCompAttrData *);
+
+DwmSetWindowAttributeFn DwmSet()
+{
+	static DwmSetWindowAttributeFn fn = []() {
+		HMODULE m = LoadLibraryW(L"dwmapi.dll");
+		return m ? (DwmSetWindowAttributeFn)GetProcAddress(m, "DwmSetWindowAttribute") : nullptr;
+	}();
+	return fn;
+}
+
+SetWindowCompositionAttributeFn CompSet()
+{
+	static SetWindowCompositionAttributeFn fn = []() {
+		HMODULE m = GetModuleHandleW(L"user32.dll");
+		return m ? (SetWindowCompositionAttributeFn)GetProcAddress(m, "SetWindowCompositionAttribute")
+			 : nullptr;
+	}();
+	return fn;
+}
+
+constexpr DWORD kDarkMode = 20;        /* DWMWA_USE_IMMERSIVE_DARK_MODE */
+constexpr DWORD kBorderColor = 34;     /* DWMWA_BORDER_COLOR */
+constexpr DWORD kBackdrop = 38;        /* DWMWA_SYSTEMBACKDROP_TYPE (Win11 22H2+) */
+constexpr DWORD kColorDefault = 0xFFFFFFFF;
+
+/* Title bar + frame of a normal top-level window: acrylic caption, Aero blue frame line */
+void GlassCaption(QWidget *w, bool on)
+{
+	auto set = DwmSet();
+	if (!set || !w->testAttribute(Qt::WA_WState_Created))
+		return;
+	if (w->property("myobsGlass").isValid() && w->property("myobsGlass").toBool() == on)
+		return;
+	w->setProperty("myobsGlass", on);
+	HWND h = (HWND)w->winId();
+	BOOL dark = TRUE;
+	set(h, kDarkMode, &dark, sizeof(dark));
+	int backdrop = on ? 3 /* DWMSBT_TRANSIENTWINDOW, acrylic */ : 0 /* auto */;
+	set(h, kBackdrop, &backdrop, sizeof(backdrop));
+	DWORD border = on ? RGB(0x3A, 0x8E, 0xE6) : kColorDefault;
+	set(h, kBorderColor, &border, sizeof(border));
+}
+
+/* Popup menu: blur behind its (translucent) pixels, or an opaque fill when glass is off */
+void GlassMenu(QWidget *menu, bool on)
+{
+	auto set = CompSet();
+	if (!set || !menu->testAttribute(Qt::WA_TranslucentBackground))
+		return;
+	AccentPolicy a = {on ? 4 /* acrylic blur */ : 1 /* gradient fill */, 0,
+			  on ? 0x30261E16u : 0xFF281E18u, 0};
+	WinCompAttrData d = {19 /* WCA_ACCENT_POLICY */, &a, sizeof(a)};
+	set((HWND)menu->winId(), &d);
+}
+#else
+void GlassCaption(QWidget *, bool) {}
+void GlassMenu(QWidget *, bool) {}
+#endif
+
+bool IsPopupMenu(QObject *o)
+{
+	return o->isWidgetType() && o->inherits("QMenu");
+}
+
+bool IsFramedWindow(QWidget *w)
+{
+	if (!w->isWindow())
+		return false;
+	Qt::WindowType t = w->windowType();
+	return t == Qt::Window || t == Qt::Dialog || t == Qt::Tool;
+}
+
+void ApplyGlassEverywhere()
+{
+	bool on = GlassWanted();
+	for (QWidget *w : QApplication::topLevelWidgets()) {
+		if (!w->testAttribute(Qt::WA_WState_Created))
+			continue;
+		if (IsPopupMenu(w))
+			GlassMenu(w, on);
+		else if (IsFramedWindow(w))
+			GlassCaption(w, on);
+	}
+}
+
+/* App-wide: glass for new windows and menus, gloss flag for volume meters */
+class GlassFilter : public QObject {
+public:
+	using QObject::QObject;
+
+protected:
+	bool eventFilter(QObject *obj, QEvent *e) override
+	{
+		if (e->type() == QEvent::Polish && obj->isWidgetType()) {
+			auto *w = static_cast<QWidget *>(obj);
+			if (IsPopupMenu(w) && !w->testAttribute(Qt::WA_WState_Created) && GlassWanted())
+				w->setAttribute(Qt::WA_TranslucentBackground);
+			else if (w->inherits("VolumeMeter"))
+				w->setProperty("myobsGloss", AeroThemeActive());
+		} else if (e->type() == QEvent::Show && obj->isWidgetType()) {
+			auto *w = static_cast<QWidget *>(obj);
+			if (IsPopupMenu(w))
+				GlassMenu(w, GlassWanted());
+			else if (IsFramedWindow(w))
+				GlassCaption(w, GlassWanted());
+		}
+		return false;
+	}
+};
+
+void UpdateMeterGloss()
+{
+	bool on = AeroThemeActive();
+	for (QWidget *w : QApplication::allWidgets()) {
+		if (w->inherits("VolumeMeter") && w->property("myobsGloss").toBool() != on) {
+			w->setProperty("myobsGloss", on);
+			w->update();
+		}
+	}
+}
+
+void InitGlass(OBSBasic *main)
+{
+	config_t *cfg = App()->GetUserConfig();
+	config_set_default_bool(cfg, "myobs", "AeroGlass", true);
+	qApp->installEventFilter(new GlassFilter(main));
+
+	Ui::OBSBasic *ui = MyobsBridge::ui(main);
+	QAction *glass = new QAction(myobs::T("Myobs.AeroGlass"), main);
+	glass->setObjectName("myobsAeroGlass");
+	glass->setCheckable(true);
+	glass->setToolTip(myobs::T("Myobs.AeroGlass.Tip"));
+	glass->setStatusTip(myobs::T("Myobs.AeroGlass.Tip"));
+	ui->menuTools->insertAction(ui->autoConfigure, glass);
+
+	auto sync = [glass]() {
+		QSignalBlocker block(glass);
+		glass->setEnabled(AeroThemeActive());
+		glass->setChecked(GlassWanted());
+	};
+	sync();
+	QObject::connect(glass, &QAction::toggled, main, [sync](bool on) {
+		config_t *c = App()->GetUserConfig();
+		config_set_bool(c, "myobs", "AeroGlass", on);
+		config_save_safe(c, "tmp", nullptr);
+		blog(LOG_INFO, "[myobs] Aero Glass %s", on ? "on" : "off");
+		ApplyGlassEverywhere();
+		sync();
+	});
+	QObject::connect(App(), &OBSApp::StyleChanged, glass, [sync]() {
+		sync();
+		ApplyGlassEverywhere();
+		UpdateMeterGloss();
+	});
+	QTimer::singleShot(0, main, []() {
+		ApplyGlassEverywhere();
+		UpdateMeterGloss();
+	});
 }
 
 void StyleDockTitle(QDockWidget *dock, bool caps)
@@ -85,21 +289,51 @@ protected:
 	}
 };
 
+/* One-time move to Aero Dark for users on the old teal default or on myobs Black, unless they
+ * picked that theme by hand. ThemeAuto remembers the theme myobs set itself; any other saved
+ * theme seen later was chosen in Settings (ThemeByHand). Before ThemeByHand existed, a teal
+ * theme after the Black migration could only have been picked by hand. */
 void MigrateTheme()
 {
 	config_t *cfg = App()->GetUserConfig();
-	if (config_get_bool(cfg, "myobs", "ThemeBlackMigrated"))
+	if (config_get_bool(cfg, "myobs", "ThemeAeroMigrated"))
 		return;
+	bool blackMigrated = config_get_bool(cfg, "myobs", "ThemeBlackMigrated");
+	config_set_bool(cfg, "myobs", "ThemeAeroMigrated", true);
 	config_set_bool(cfg, "myobs", "ThemeBlackMigrated", true);
-	if (!config_has_user_value(cfg, "Appearance", "Theme"))
-		return; /* follows DEFAULT_THEME already */
-	const char *cur = config_get_string(cfg, "Appearance", "Theme");
-	if (!cur || strcmp(cur, kOldDefault) != 0)
-		return;
-	config_set_string(cfg, "Appearance", "Theme", kBlack);
-	if (App()->SetTheme(kBlack))
-		blog(LOG_INFO, "[myobs] switched theme from the old myobs default to myobs Black");
 	config_save_safe(cfg, "tmp", nullptr);
+	if (!config_has_user_value(cfg, "Appearance", "Theme"))
+		return; /* follows DEFAULT_THEME (Aero Dark) already */
+	if (config_get_bool(cfg, "myobs", "ThemeByHand"))
+		return;
+	const char *cur = config_get_string(cfg, "Appearance", "Theme");
+	if (!cur)
+		return;
+	bool fromTeal = strcmp(cur, kOldDefault) == 0 && !blackMigrated;
+	bool fromBlack = strcmp(cur, kBlack) == 0;
+	if (!fromTeal && !fromBlack)
+		return;
+	config_set_string(cfg, "Appearance", "Theme", kAero);
+	config_set_string(cfg, "myobs", "ThemeAuto", kAero);
+	if (App()->SetTheme(kAero))
+		blog(LOG_INFO, "[myobs] switched theme from %s to myobs Aero Dark",
+		     fromTeal ? "the old myobs default" : "myobs Black");
+	config_save_safe(cfg, "tmp", nullptr);
+}
+
+/* After a theme change: a saved theme other than the one myobs set means the user chose it */
+void NoteThemeChoice()
+{
+	config_t *cfg = App()->GetUserConfig();
+	if (config_get_bool(cfg, "myobs", "ThemeByHand") || !config_has_user_value(cfg, "Appearance", "Theme"))
+		return;
+	const char *cur = config_get_string(cfg, "Appearance", "Theme");
+	const char *autoTheme = config_get_string(cfg, "myobs", "ThemeAuto");
+	if (!cur || (autoTheme && strcmp(cur, autoTheme) == 0))
+		return;
+	config_set_bool(cfg, "myobs", "ThemeByHand", true);
+	config_save_safe(cfg, "tmp", nullptr);
+	blog(LOG_INFO, "[myobs] theme %s chosen by hand", cur);
 }
 
 QWidget *FindTopByClass(const char *cls)
@@ -177,10 +411,31 @@ void ThemeTest(OBSBasic *main)
 		QRect r = bar->actionGeometry(ui->menu_File->menuAction());
 		ui->menu_File->popup(bar->mapToGlobal(r.bottomLeft()));
 	});
-	at(700, [main, shot]() {
+	at(1500, [main, shot]() {
 		Ui::OBSBasic *ui = MyobsBridge::ui(main);
 		shot(ui->menu_File, "menu");
 		ui->menu_File->hide();
+	});
+
+	/* Tools menu (Aero Glass toggle) and a tooltip */
+	at(300, [main]() {
+		Ui::OBSBasic *ui = MyobsBridge::ui(main);
+		QMenuBar *bar = main->menuBar();
+		QRect r = bar->actionGeometry(ui->menuTools->menuAction());
+		ui->menuTools->popup(bar->mapToGlobal(r.bottomLeft()));
+	});
+	at(1200, [main, shot]() {
+		Ui::OBSBasic *ui = MyobsBridge::ui(main);
+		shot(ui->menuTools, "menu_tools");
+		ui->menuTools->hide();
+		QToolTip::showText(main->mapToGlobal(QPoint(300, 200)), "Aero Dark tooltip: Ctrl+K opens the palette",
+				   main);
+	});
+	at(600, [shot]() {
+		for (QWidget *w : QApplication::topLevelWidgets())
+			if (w->isVisible() && w->inherits("QTipLabel"))
+				shot(w, "tooltip");
+		QToolTip::hideText();
 	});
 
 	/* Studio Mode */
@@ -248,10 +503,15 @@ void ThemeTest(OBSBasic *main)
 void MyobsThemeInit(OBSBasic *main)
 {
 	MigrateTheme();
+	InitGlass(main);
 
 	auto *watcher = new DockWatcher(main);
 	main->installEventFilter(watcher);
-	QObject::connect(App(), &OBSApp::StyleChanged, watcher, [watcher]() { watcher->Schedule(); });
+	QObject::connect(App(), &OBSApp::StyleChanged, watcher, [watcher]() {
+		watcher->Schedule();
+		/* Settings saves the theme just before SetTheme, so the config is current here */
+		QTimer::singleShot(0, watcher, []() { NoteThemeChoice(); });
+	});
 	watcher->Schedule();
 	QTimer::singleShot(3000, watcher, [watcher]() { watcher->Schedule(); });
 
