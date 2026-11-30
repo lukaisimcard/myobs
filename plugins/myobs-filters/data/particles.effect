@@ -1,0 +1,85 @@
+/*
+ * myobs Particles: each particle is a quad (two triangles) built on the CPU.
+ * Per vertex: position (pixels), color (RGBA8), and a float4 texcoord:
+ *   xy = corner in -1..1, z = shape, w = shading value (confetti flip).
+ * Shapes are drawn analytically in the pixel shader with soft edges.
+ * Output is premultiplied alpha.
+ */
+
+uniform float4x4 ViewProj;
+
+struct VertIn {
+	float4 pos   : POSITION;
+	float4 color : COLOR;
+	float4 uv    : TEXCOORD0;
+};
+
+struct VertOut {
+	float4 pos   : POSITION;
+	float4 color : COLOR;
+	float4 uv    : TEXCOORD0;
+};
+
+VertOut VSParticle(VertIn v_in)
+{
+	VertOut v_out;
+	v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	v_out.color = v_in.color;
+	v_out.uv = v_in.uv;
+	return v_out;
+}
+
+float heart_mask(float2 p)
+{
+	/* classic implicit heart, y up */
+	p *= 1.25;
+	p.y = -p.y + 0.3;
+	float a = p.x * p.x + p.y * p.y - 1.0;
+	float f = a * a * a - p.x * p.x * p.y * p.y * p.y;
+	return smoothstep(0.03, -0.03, f);
+}
+
+float4 PSParticle(VertOut v_in) : TARGET
+{
+	float2 p = v_in.uv.xy;
+	float shape = v_in.uv.z;
+	float shade = v_in.uv.w;
+	float r = length(p);
+	float a;
+	float3 c = v_in.color.rgb;
+
+	if (shape < 0.5) {
+		/* confetti: paper rectangle, darker when seen edge on */
+		float e = max(abs(p.x), abs(p.y));
+		a = smoothstep(1.0, 0.85, e);
+		c *= 0.55 + 0.45 * shade;
+	} else if (shape < 1.5) {
+		/* snow: soft flake */
+		a = smoothstep(1.0, 0.2, r);
+	} else if (shape < 2.5) {
+		/* spark: glowing streak with a white hot core */
+		a = pow(saturate(1.0 - r), 1.5);
+		c = lerp(c, float3(1.0, 1.0, 1.0), pow(saturate(1.0 - r * 1.6), 3.0));
+	} else if (shape < 3.5) {
+		a = heart_mask(p);
+		c *= 0.85 + 0.15 * saturate(1.0 - length(p - float2(-0.35, -0.35)));
+	} else {
+		/* bubble: thin rim plus a highlight */
+		float rim = smoothstep(1.0, 0.92, r) * smoothstep(0.6, 0.95, r);
+		float hl = smoothstep(0.3, 0.0, length(p - float2(-0.35, -0.35)));
+		a = saturate(rim * 0.9 + hl + 0.12 * smoothstep(1.0, 0.9, r));
+		c = lerp(c, float3(1.0, 1.0, 1.0), hl);
+	}
+
+	a *= v_in.color.a;
+	return float4(c * a, a);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSParticle(v_in);
+		pixel_shader  = PSParticle(v_in);
+	}
+}
