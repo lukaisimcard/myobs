@@ -25,6 +25,7 @@ target_sources(
     sgs-filter.c
     scene-transition.c
     timewarp-filter.c
+    advmask-filter.c
     audio-visualizer.c
 )
 

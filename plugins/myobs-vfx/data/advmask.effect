@@ -1,0 +1,247 @@
+/*
+ * myobs Advanced Mask: shape / gradient / source-or-image masks, used either to cut the
+ * source (mask mode) or to apply adjustments only inside the mask (adjustments mode).
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d mask_tex;
+
+uniform float2 size = {1.0, 1.0};      /* source size in px */
+uniform int mask_type = 0;             /* 0 shape, 1 gradient, 2 source/image */
+
+uniform int shape = 0;                 /* 0 rect, 1 rounded, 2 circle, 3 ellipse, 4 star, 5 heart, 6 polygon */
+uniform float2 center = {0.0, 0.0};    /* px */
+uniform float2 half_size = {1.0, 1.0}; /* px */
+uniform float rot = 0.0;               /* radians */
+uniform float corner = 0.0;            /* px */
+uniform int points = 5;                /* star points / polygon sides */
+uniform float inner = 0.5;             /* star inner radius ratio */
+uniform float feather = 0.0;           /* px */
+
+uniform int grad_type = 0;             /* 0 linear, 1 radial */
+uniform float2 grad_dir = {1.0, 0.0};
+uniform float grad_pos = 0.5;
+uniform float grad_width = 0.2;
+
+uniform int channel = 0;               /* 0 alpha, 1 luma, 2 red, 3 green, 4 blue */
+uniform float threshold = 0.0;
+uniform float softness = 1.0;
+
+uniform bool invert = false;
+uniform float outside = 0.0;           /* opacity kept outside the mask (mask mode) */
+
+uniform int mode = 0;                  /* 0 mask, 1 adjustments inside the mask */
+uniform float brightness = 0.0;
+uniform float contrast = 0.0;
+uniform float saturation = 0.0;
+uniform float hue = 0.0;               /* radians */
+uniform float blur = 0.0;              /* px */
+uniform bool show_mask = false;
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+/* ---- shape distances (px, negative inside) ---- */
+
+float sd_box(float2 p, float2 b)
+{
+	float2 d = abs(p) - b;
+	return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
+}
+
+float sd_segment_side(float2 q, float2 a, float2 b)
+{
+	/* distance to segment ab, negative when q is on the origin side of the line */
+	float2 pa = q - a, ba = b - a;
+	float h = saturate(dot(pa, ba) / dot(ba, ba));
+	float d = length(pa - ba * h);
+	float side = ba.x * pa.y - ba.y * pa.x;
+	return side < 0.0 ? -d : d;
+}
+
+/* folds p into one sector of an n-fold symmetric shape, pointing up */
+float2 fold(float2 p, float n)
+{
+	float sector = 6.2831853 / n;
+	float a = atan2(p.x, -p.y); /* 0 = up */
+	a = a - sector * floor(a / sector + 0.5);
+	float r = length(p);
+	return float2(r * cos(a), r * abs(sin(a)));
+}
+
+float sd_star(float2 p, float r, float n, float k)
+{
+	float2 q = fold(p, n);
+	float half_sector = 3.14159265 / n;
+	float2 a = float2(r, 0.0);
+	float2 b = float2(cos(half_sector), sin(half_sector)) * r * k;
+	return sd_segment_side(q, b, a);
+}
+
+float sd_polygon(float2 p, float r, float n)
+{
+	float2 q = fold(p, n);
+	float half_sector = 3.14159265 / n;
+	float2 a = float2(cos(half_sector), -sin(half_sector)) * r;
+	float2 b = float2(cos(half_sector), sin(half_sector)) * r;
+	return sd_segment_side(q, b, a);
+}
+
+float heart_f(float2 p)
+{
+	/* implicit heart (x^2 + y^2 - 1)^3 - x^2 y^3, y up */
+	float a = p.x * p.x + p.y * p.y - 1.0;
+	return a * a * a - p.x * p.x * p.y * p.y * p.y;
+}
+
+float sd_heart(float2 p, float s)
+{
+	float2 q = float2(p.x, -p.y) / s * 1.25 + float2(0.0, 0.1);
+	float e = 0.002;
+	float f = heart_f(q);
+	float2 g = float2(heart_f(q + float2(e, 0.0)) - heart_f(q - float2(e, 0.0)),
+			  heart_f(q + float2(0.0, e)) - heart_f(q - float2(0.0, e))) / (2.0 * e);
+	return f / max(length(g), 0.0001) * s / 1.25;
+}
+
+float shape_dist(float2 px)
+{
+	float2 d = px - center;
+	float c = cos(rot), s = sin(rot);
+	float2 p = float2(d.x * c + d.y * s, -d.x * s + d.y * c);
+	float2 b = max(half_size, float2(0.5, 0.5));
+	float m = min(b.x, b.y);
+	if (shape == 1) {
+		float r = min(corner, m);
+		return sd_box(p, b - r) - r;
+	}
+	if (shape == 2)
+		return length(p) - m;
+	/* the rest are stretched to the box, so measure in a unit space and rescale */
+	float2 sc = b / m;
+	float2 u = p / sc;
+	if (shape == 3)
+		return (length(p / b) - 1.0) * m;
+	if (shape == 4)
+		return sd_star(u, m, (float)max(points, 2), inner);
+	if (shape == 5)
+		return sd_heart(u, m);
+	if (shape == 6)
+		return sd_polygon(u, m, (float)max(points, 3));
+	return sd_box(p, b);
+}
+
+/* ---- mask value 0..1 ---- */
+
+float mask_value(float2 uv)
+{
+	float2 px = uv * size;
+	float m;
+	if (mask_type == 0) {
+		float d = shape_dist(px);
+		float f = max(feather, 1.0);
+		m = 1.0 - smoothstep(-f * 0.5, f * 0.5, d);
+	} else if (mask_type == 1) {
+		float w = max(grad_width, 0.0001);
+		float t;
+		if (grad_type == 1)
+			t = length((px - center) / (0.5 * length(size)));
+		else
+			t = dot(uv - 0.5, grad_dir) + 0.5;
+		m = 1.0 - saturate((t - (grad_pos - w * 0.5)) / w);
+	} else {
+		float4 c = mask_tex.Sample(def_sampler, uv);
+		float v = c.a;
+		if (channel == 1)
+			v = dot(c.rgb, float3(0.299, 0.587, 0.114));
+		else if (channel == 2)
+			v = c.r;
+		else if (channel == 3)
+			v = c.g;
+		else if (channel == 4)
+			v = c.b;
+		m = saturate((v - threshold) / max(softness, 0.001));
+	}
+	return invert ? 1.0 - m : m;
+}
+
+/* ---- adjustments ---- */
+
+float4 blurred(float2 uv)
+{
+	if (blur < 0.5)
+		return image.Sample(def_sampler, uv);
+	float2 px = 1.0 / size;
+	float4 acc = image.Sample(def_sampler, uv) * 2.0;
+	float wsum = 2.0;
+	for (int ring = 1; ring <= 3; ring++) {
+		float r = blur * (float)ring / 3.0;
+		float w = 1.0 - (float)ring * 0.2;
+		for (int k = 0; k < 10; k++) {
+			float a = (float)k * 0.6283185 + (float)ring * 0.4;
+			acc += image.Sample(def_sampler, uv + float2(cos(a), sin(a)) * r * px) * w;
+			wsum += w;
+		}
+	}
+	return acc / wsum;
+}
+
+float3 hue_rotate(float3 c, float a)
+{
+	/* rotate around the grey axis */
+	float3 k = float3(0.57735, 0.57735, 0.57735);
+	float ca = cos(a);
+	return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca);
+}
+
+float4 adjust(float4 c)
+{
+	float3 rgb = c.a > 0.0001 ? c.rgb / c.a : float3(0.0, 0.0, 0.0);
+	rgb += brightness;
+	rgb = (rgb - 0.5) * (1.0 + contrast) + 0.5;
+	float l = dot(rgb, float3(0.299, 0.587, 0.114));
+	rgb = lerp(l.xxx, rgb, 1.0 + saturation);
+	if (hue != 0.0)
+		rgb = hue_rotate(rgb, hue);
+	return float4(saturate(rgb) * c.a, c.a);
+}
+
+float4 PSMask(VertData v_in) : TARGET
+{
+	float m = mask_value(v_in.uv);
+	if (show_mask)
+		return float4(m, m, m, 1.0);
+	float4 src = image.Sample(def_sampler, v_in.uv);
+	if (mode == 1) {
+		if (m <= 0.0)
+			return src;
+		return lerp(src, adjust(blurred(v_in.uv)), m);
+	}
+	return src * lerp(outside, 1.0, m);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSMask(v_in);
+	}
+}
