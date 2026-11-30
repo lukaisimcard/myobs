@@ -20,6 +20,8 @@ target_sources(
     move-transition.c
     transitions-fx.c
     animate-filter.c
+    move-filters.c
+    zoom-filters.c
     audio-visualizer.c
 )
 
