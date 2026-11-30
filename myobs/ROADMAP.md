@@ -95,3 +95,12 @@ OBS merges stay easy.
 | Source Record | Source Record filter | **done** |
 | ntsc-rs (not a forum plugin) | NTSC / VHS live filter on the real ntsc-rs engine | **done** |
 | Aitum Vertical | Vertical canvas | **done** (stream + virtual camera not tested live) |
+| Quick Access Utility | Quick Access dock | **done** |
+| Scene tree folders | Scene Tree dock | **done** |
+| Remember to Talk | Remember to Talk warning | **done** |
+| Better Screenshot | Screenshot tools + hotkeys | **done** |
+| VinciFlow Lower Thirds | Lower Thirds dock + source | **done** |
+| Advanced Masks | Advanced Mask filter | in progress |
+| obs-shaderfilter | Shader preset library | in progress |
+| Background Removal | AI Background (any GPU) | in progress |
+| LocalVocal | Live Captions (offline) | in progress |

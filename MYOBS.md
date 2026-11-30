@@ -140,6 +140,10 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
   Fit/Fill/Top/Bottom/Center, own Record + RTMP stream (NVENC or x264, can follow the main ones), vertical virtual camera.
 - **Control docks** (frontend/myobs): Downstream Keyer (overlay scenes on air over every scene, show/hide hotkeys, fade),
   Scene Notes (rich text per scene), Auto Scene Switcher (rules: window, idle, time, audio level, media end).
+- **More docks and tools** (frontend/myobs): Quick Access (search every source, properties/filters/interact, favourites),
+  Scene Tree (scene folders), Remember to Talk (warns when the mic is silent or muted while live), Screenshot
+  (Program, a source, or a dragged area; PNG + clipboard + toast; hotkeys), Lower Thirds dock + Lower Third source
+  (wipe/slide in and out, 3 looks, auto hide, saved people list).
 - **Source Record** filter (plugins/myobs-record): records one source to its own file (own encoder at the
   source size, with audio), follows the main recording or a hotkey.
 - **NTSC / VHS (ntsc-rs)** (plugins/myobs-ntsc): the real ntsc-rs engine (pinned 8cfc510, MIT/ISC/Apache) live as a
