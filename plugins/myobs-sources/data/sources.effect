@@ -1,0 +1,156 @@
+// myobs-sources shared effect: crossfade (Mix) and the Gradient source.
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d image2;
+uniform float mix_t;
+
+// gradient
+uniform int grad_type;      // 0 linear, 1 radial, 2 conic, 3 diamond
+uniform int repeat_mode;    // 0 clamp, 1 repeat, 2 mirror
+uniform int color_count;    // 2..4
+uniform float4 col0;
+uniform float4 col1;
+uniform float4 col2;
+uniform float4 col3;
+uniform float4 stops;       // positions 0..1 of the colors
+uniform float2 dir;         // linear direction (cos, sin of the angle)
+uniform float2 center;      // 0..1
+uniform float2 aspect;      // (width / height, 1)
+uniform float radius;
+uniform float offset;       // animated scroll
+uniform int oklab;          // interpolate in Oklab (smoother) instead of linear RGB
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float4 PSMix(VertData v_in) : TARGET
+{
+	float4 a = image.Sample(def_sampler, v_in.uv);
+	float4 b = image2.Sample(def_sampler, v_in.uv);
+	return lerp(a, b, saturate(mix_t));
+}
+
+technique Mix
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSMix(v_in);
+	}
+}
+
+// --- gradient ---------------------------------------------------------------
+
+float3 srgb_to_linear(float3 c)
+{
+	return (c <= 0.04045) ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4);
+}
+
+float3 linear_to_oklab(float3 c)
+{
+	float l = 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b;
+	float m = 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b;
+	float s = 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b;
+	l = pow(max(l, 0.0), 1.0 / 3.0);
+	m = pow(max(m, 0.0), 1.0 / 3.0);
+	s = pow(max(s, 0.0), 1.0 / 3.0);
+	return float3(0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+		      1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+		      0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s);
+}
+
+float3 oklab_to_linear(float3 c)
+{
+	float l = c.x + 0.3963377774 * c.y + 0.2158037573 * c.z;
+	float m = c.x - 0.1055613458 * c.y - 0.0638541728 * c.z;
+	float s = c.x - 0.0894841775 * c.y - 1.2914855480 * c.z;
+	l = l * l * l;
+	m = m * m * m;
+	s = s * s * s;
+	return float3(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+		      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+		      -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s);
+}
+
+float4 to_space(float4 c)
+{
+	float3 lin = srgb_to_linear(c.rgb);
+	return float4(oklab != 0 ? linear_to_oklab(lin) : lin, c.a);
+}
+
+float4 seg(float4 a, float4 b, float sa, float sb, float t)
+{
+	return lerp(a, b, saturate((t - sa) / max(sb - sa, 0.0001)));
+}
+
+float4 PSGradient(VertData v_in) : TARGET
+{
+	float2 p = (v_in.uv - center) * aspect;
+	float t;
+	if (grad_type == 1) {
+		t = length(p) / max(radius, 0.0001);
+	} else if (grad_type == 2) {
+		float ang = atan2(p.y, p.x) - atan2(dir.y, dir.x);
+		t = frac(ang / 6.2831853 + 1.0);
+	} else if (grad_type == 3) {
+		float2 q = float2(dot(p, dir), dot(p, float2(-dir.y, dir.x)));
+		t = (abs(q.x) + abs(q.y)) / max(radius, 0.0001);
+	} else {
+		// linear: project onto the direction, span the whole frame
+		float2 ext = 0.5 * aspect;
+		float half_len = abs(dir.x) * ext.x + abs(dir.y) * ext.y;
+		t = dot(p, dir) / max(2.0 * half_len, 0.0001) + 0.5;
+	}
+	t += offset;
+	if (repeat_mode == 1)
+		t = frac(t);
+	else if (repeat_mode == 2)
+		t = 1.0 - abs(frac(t * 0.5) * 2.0 - 1.0);
+	t = saturate(t);
+
+	float4 c0 = to_space(col0), c1 = to_space(col1), c2 = to_space(col2), c3 = to_space(col3);
+	float4 c;
+	if (t <= stops.x)
+		c = c0;
+	else if (t <= stops.y || color_count < 3)
+		c = seg(c0, c1, stops.x, stops.y, t);
+	else if (t <= stops.z || color_count < 4)
+		c = seg(c1, c2, stops.y, stops.z, t);
+	else
+		c = seg(c2, c3, stops.z, stops.w, t);
+	if (color_count == 2 && t > stops.y)
+		c = c1;
+	if (color_count == 3 && t > stops.z)
+		c = c2;
+	if (color_count == 4 && t > stops.w)
+		c = c3;
+
+	float3 rgb = max(oklab != 0 ? oklab_to_linear(c.rgb) : c.rgb, 0.0);
+	return float4(rgb, c.a);
+}
+
+technique Gradient
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGradient(v_in);
+	}
+}
