@@ -171,6 +171,7 @@ struct ntsc_filter {
 	volatile long proc_height;
 	volatile bool log_timing;
 	uint64_t frame_counter; /* video ticks, drives temporal noise */
+	uint64_t last_render_ts;
 
 	/* worker */
 	pthread_t thread;
@@ -462,6 +463,18 @@ static void ntsc_render(void *data, gs_effect_t *effect)
 
 	uint32_t pw, ph;
 	proc_size(f, cx, cy, &pw, &ph);
+
+	/* rendered again in the same frame (preview + projector, a scene used twice):
+	 * draw what we have instead of staging and feeding the worker again */
+	const uint64_t ts = obs_get_video_frame_time();
+	if (ts == f->last_render_ts) {
+		gs_texture_t *again = f->out_tex ? f->out_tex : gs_texrender_get_texture(f->texrender);
+		if (again) {
+			draw_tex(again, cx, cy);
+			return;
+		}
+	}
+	f->last_render_ts = ts;
 
 	/* 1. newest processed frame -> output texture */
 	upload_ready(f);
