@@ -177,11 +177,12 @@ void MyobsInit(OBSBasic *main)
 	InitSettingsSearch(main);
 	InitTemplates(main);
 	InitChapters(main);
+	InitGameMode(main); /* MyobsGameMode.cpp: Tools > Game Mode */
 	MyobsControlInit(main); /* MyobsControl.cpp: Downstream Keyer, Scene Notes, Auto Scene Switcher */
 	InitCategories(main); /* MyobsCategories.cpp: dev test only, menus hook in directly */
 	InitThemeEditor(main); /* MyobsThemeEditor.cpp: Tools > Theme Editor..., Settings button */
-	MyobsUiTest(main);
 	Init3DPreviewNav(main); /* Myobs3DPreviewNav.cpp: Alt+drag 3D camera in the preview */
+	MyobsUiTest(main);
 }
 
 void MyobsFirstRun(OBSBasic *main)
@@ -538,6 +539,19 @@ void MyobsUiTest(OBSBasic *main)
 			});
 			at(secs * 1000, [cpu]() { LogPerf(*cpu); });
 			t += secs * 1000;
+		} else if (name == "docks") {
+			/* docks:on shows every myobs dock (plugins' too), docks:off hides them */
+			at(0, [main, arg]() {
+				int n = 0;
+				for (QDockWidget *d : main->findChildren<QDockWidget *>())
+					if (d->objectName().startsWith("myobs")) {
+						d->setVisible(arg != "off");
+						n++;
+					}
+				blog(LOG_INFO, "[myobs] uitest docks %s: %d", arg.toUtf8().constData(), n);
+			});
+		} else if (name == "gamemode") {
+			at(0, [arg]() { GameModeTest(arg); });
 		} else if (name == "program") {
 			at(0, [out, arg]() { SaveProgram(out + "/" + (arg.isEmpty() ? QString("program") : arg) + ".png"); });
 		}

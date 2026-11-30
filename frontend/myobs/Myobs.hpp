@@ -30,6 +30,9 @@ public:
 	static bool HasProfile(OBSBasic *m, const std::string &name) { return m->GetProfileByName(name).has_value(); }
 	static bool NewSceneCollection(OBSBasic *m, const QString &name) { return m->CreateNewSceneCollection(name); }
 	static void ResetOutputs(OBSBasic *m) { m->ResetOutputs(); }
+	/* main preview display on/off without changing the user's preview setting */
+	static void ShowPreview(OBSBasic *m, bool on) { m->EnablePreviewDisplay(on); }
+	static bool PreviewWanted(OBSBasic *m) { return m->previewEnabled || m->IsPreviewProgramMode(); }
 };
 
 namespace myobs {
@@ -68,5 +71,13 @@ void InitSettingsSearch(OBSBasic *main);
 void InitTemplates(OBSBasic *main);
 void ShowTemplateGallery(OBSBasic *main);
 void InitChapters(OBSBasic *main);
+
+/* game mode (MyobsGameMode.cpp) */
+void InitGameMode(OBSBasic *main);
+bool GameModeEngaged(); /* a game is focused: skip UI-only work (meters, stats) */
+bool GameModeArmed();   /* Game Mode or its automatic mode is on */
+QString GameModeStatus();
+void ToggleGameMode(OBSBasic *main);
+void GameModeTest(const QString &arg);
 
 } // namespace myobs

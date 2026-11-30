@@ -58,10 +58,14 @@ bool AeroThemeActive()
 	return ThemeActive(kAero);
 }
 
-/* Aero Glass: user setting (default on), only effective with Aero Dark */
+/* Aero Glass: user setting (default on), only effective with Aero Dark. Suspended while Game Mode
+ * is engaged: DWM re-blurs the backdrop on every change behind the window (an animated wallpaper,
+ * the game itself), which costs the game GPU time. */
+bool g_glassSuspended = false;
+
 bool GlassWanted()
 {
-	return AeroThemeActive() && config_get_bool(App()->GetUserConfig(), "myobs", "AeroGlass");
+	return !g_glassSuspended && AeroThemeActive() && config_get_bool(App()->GetUserConfig(), "myobs", "AeroGlass");
 }
 
 #ifdef _WIN32
@@ -577,6 +581,15 @@ void ThemeTest(OBSBasic *main)
 }
 
 } // namespace
+
+void MyobsSuspendGlass(bool suspend)
+{
+	if (g_glassSuspended == suspend)
+		return;
+	g_glassSuspended = suspend;
+	if (AeroThemeActive() && config_get_bool(App()->GetUserConfig(), "myobs", "AeroGlass"))
+		ApplyGlassEverywhere();
+}
 
 void MyobsThemeInit(OBSBasic *main)
 {

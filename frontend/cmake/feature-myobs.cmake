@@ -19,6 +19,7 @@ target_sources(
     myobs/MyobsControl.hpp
     myobs/MyobsDownstreamKeyer.cpp
     myobs/MyobsEncoders.cpp
+    myobs/MyobsGameMode.cpp
     myobs/MyobsHealthDock.cpp
     myobs/MyobsLayouts.cpp
     myobs/MyobsLowerThirds.cpp

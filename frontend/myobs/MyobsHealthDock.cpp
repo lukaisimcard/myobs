@@ -76,7 +76,7 @@ class HealthWidget : public QFrame {
 	OBSBasic *main;
 	os_cpu_usage_info_t *cpu;
 	QLabel *summary;
-	HealthRow *cpuRow, *renderRow, *encodeRow, *netRow, *diskRow;
+	HealthRow *cpuRow, *renderRow, *encodeRow, *netRow, *diskRow, *gameRow;
 	QTimer timer;
 
 	uint32_t lastLagged = 0, lastRendered = 0;
@@ -103,11 +103,13 @@ public:
 		encodeRow = new HealthRow(layout);
 		netRow = new HealthRow(layout);
 		diskRow = new HealthRow(layout);
+		gameRow = new HealthRow(layout);
 		layout->addStretch();
 
 		timer.setInterval(2000);
 		QObject::connect(&timer, &QTimer::timeout, this, [this]() {
-			if (isVisible()) /* closed dock: nothing to show, catch up in showEvent */
+			/* closed dock or a game in front: nothing to show, catch up in showEvent / next tick */
+			if (isVisible() && !GameModeEngaged())
 				Update();
 		});
 		timer.start();
@@ -123,7 +125,7 @@ public:
 	~HealthWidget()
 	{
 		os_cpu_usage_info_destroy(cpu);
-		for (HealthRow *r : {cpuRow, renderRow, encodeRow, netRow, diskRow})
+		for (HealthRow *r : {cpuRow, renderRow, encodeRow, netRow, diskRow, gameRow})
 			delete r;
 	}
 
@@ -266,6 +268,21 @@ private:
 		} else {
 			diskRow->Set(freeBytes < 10 * GB ? Level::Warn : Level::Ok,
 				     QString(T("Myobs.Health.Disk.Ok")).arg(Size(freeBytes)));
+		}
+
+		/* Game Mode: state, and a hardware encoder so x264 does not take CPU from the game */
+		QString hw = HardwareEncoder();
+		if (GameModeArmed() && UsingSoftwareEncoder(main) && !hw.isEmpty()) {
+			gameRow->Set(Level::Warn, GameModeStatus() + " " + T("Myobs.GameMode.X264"),
+				     QString(T("Myobs.Health.Fix.Hw")).arg(HardwareEncoderLabel(hw)), [this]() {
+					     QString done = UseHardwareEncoder(main, false);
+					     if (!done.isEmpty())
+						     Done(done);
+				     });
+		} else {
+			gameRow->Set(GameModeArmed() ? Level::Ok : Level::Idle, GameModeStatus(),
+				     GameModeArmed() ? QString() : T("Myobs.GameMode.TurnOn"),
+				     [this]() { ToggleGameMode(main); Update(); });
 		}
 
 		summary->setText(problems ? QString(T("Myobs.Health.Problems")).arg(problems) : T("Myobs.Health.AllGood"));

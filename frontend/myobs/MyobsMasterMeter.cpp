@@ -260,6 +260,20 @@ public:
 	QString Summary() const { return lastSummary; }
 
 protected:
+	/* no 20 Hz timer while the mixer is closed (the meter keeps integrating on the audio thread) */
+	void showEvent(QShowEvent *e) override
+	{
+		QFrame::showEvent(e);
+		if (!timer.isActive() && obs_get_audio())
+			timer.start(50);
+	}
+	void hideEvent(QHideEvent *e) override
+	{
+		QFrame::hideEvent(e);
+		if (!summaryWanted)
+			timer.stop();
+	}
+
 	void contextMenuEvent(QContextMenuEvent *e) override
 	{
 		QMenu menu(this);
@@ -378,6 +392,11 @@ private:
 
 	void Tick()
 	{
+		if (GameModeEngaged()) { /* the window is not repainted while a game is in front */
+			lock_guard<mutex> l(lock);
+			meter.TakePeak();
+			return;
+		}
 		array<float, 2> peak;
 		double m = 0, s = 0, i = 0;
 		/* M / S / I only change every 100 ms sub-block: skip the 1000 bin integrated scan and the
