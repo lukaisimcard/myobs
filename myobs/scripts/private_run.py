@@ -44,6 +44,8 @@ for p in glob.glob(os.path.join(root, "plugins", "myobs-*")):
     refresh(os.path.join(root, "build_x64", "plugins", n, "RelWithDebInfo", n + ".dll"), os.path.join(td, "core", n, n + ".dll"))
     refresh(os.path.join(p, "data"), os.path.join(td, "core", n, "data"))
 refresh(os.path.join(root, "build_x64", "frontend", "RelWithDebInfo", "obs64.exe"), os.path.join(td, "bin", "64bit", "obs64.exe"))
+# obs.dll carries the core module allowlist (new myobs-* plugins only load with a fresh one)
+refresh(os.path.join(root, "build_x64", "libobs", "RelWithDebInfo", "obs.dll"), os.path.join(td, "bin", "64bit", "obs.dll"))
 refresh(os.path.join(root, "frontend", "data"), os.path.join(td, "data", "obs-studio"))
 
 scenes = os.path.join(td, "config", "obs-studio", "basic", "scenes")
