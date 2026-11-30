@@ -126,6 +126,8 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
 - **Scale to Sound** and **Mouse Zoom** (Zoominator-style: follow the cursor, zoom on hotkey or click).
 - **Shake handheld sway**: style (smooth, handheld, nervous, walking), side/up-down/roll, speed, tremor,
   breathing zoom, step bob, camera weight.
+- **Stroke / Glow / Shadow** (myobs-vfx): outline from the alpha edge (inner, outer, center; solid, gradient or
+  animated rainbow), inner/outer glow (pulse, react to audio), drop shadow. Test: `python myobs/scripts/sgs_test.py`.
 - **Control docks** (frontend/myobs): Downstream Keyer (overlay scenes on air over every scene, show/hide hotkeys, fade),
   Scene Notes (rich text per scene), Auto Scene Switcher (rules: window, idle, time, audio level, media end).
 - **Source Record** filter (plugins/myobs-record): records one source to its own file (own encoder at the

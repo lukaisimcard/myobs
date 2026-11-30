@@ -86,7 +86,7 @@ OBS merges stay easy.
 | Move (Exeldro) | Move Source + Move Value, chaining, loops | **done** |
 | Scale to Sound | Scale to Sound (beat or level) | **done** |
 | Zoominator | Mouse Zoom | **done** |
-| Stroke Glow Shadow | Stroke, Glow, Shadow (audio react) | in progress |
+| Stroke Glow Shadow | Stroke, Glow, Shadow (audio react) | **done** |
 | Scene as Transition | Scene Transition | in progress |
 | Time Warp Scan | Time Warp Scan filter | in progress |
 | Downstream Keyer | Downstream Keyer dock | **done** |
