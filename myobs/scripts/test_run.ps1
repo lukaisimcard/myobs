@@ -16,21 +16,25 @@ public class S {
 Add-Type -AssemblyName System.Drawing
 [S]::SetProcessDPIAware() | Out-Null
 
-function Close-Obs {
-  Get-Process obs64 -ErrorAction SilentlyContinue | ForEach-Object { $_.CloseMainWindow() | Out-Null }
-  for ($i = 0; $i -lt 20 -and (Get-Process obs64 -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
-  Get-Process obs64 -ErrorAction SilentlyContinue | Stop-Process -Force
+# Never touch a myobs/OBS the user is running (virtual camera, streams). Only close our own process.
+if (Get-Process obs64 -ErrorAction SilentlyContinue) {
+  "SKIPPED: myobs is already running (the user may be using it). Not starting a test."
+  exit 2
 }
-
-Close-Obs
+function Close-Obs($proc) {
+  if (-not $proc) { return }
+  $proc.CloseMainWindow() | Out-Null
+  for ($i = 0; $i -lt 20 -and -not $proc.HasExited; $i++) { Start-Sleep -Milliseconds 500 }
+  if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+}
 # test runs only: forget unclean shutdowns so the crash dialog does not block the window
 Remove-Item build_x64\rundir\RelWithDebInfo\config\obs-studio\.sentinel\run_* -ErrorAction SilentlyContinue
 Start-Sleep 1
 $bin = "build_x64\rundir\RelWithDebInfo\bin\64bit"
-Start-Process -FilePath "$bin\obs64.exe" -WorkingDirectory $bin -ArgumentList (@("--disable-shutdown-check") + $(if ($Collection) { @("--collection", "`"$Collection`"") } else { @() }))
+$own = Start-Process -PassThru -FilePath "$bin\obs64.exe" -WorkingDirectory $bin -ArgumentList (@("--disable-shutdown-check") + $(if ($Collection) { @("--collection", "`"$Collection`"") } else { @() }))
 Start-Sleep $Wait
 
-$p = Get-Process obs64 -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+$p = Get-Process -Id $own.Id -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
 if ($p) {
   "TITLE: " + $p.MainWindowTitle
   $h = $p.MainWindowHandle
@@ -49,7 +53,7 @@ $log = Get-ChildItem "build_x64\rundir\RelWithDebInfo\config\obs-studio\logs" | 
 "LOG: " + $log.FullName
 Select-String -Path $log.FullName -Pattern $Pattern | Where-Object { $_.Line -notmatch "VST3 Scanner" } | Select-Object -First 40 | ForEach-Object { $_.Line }
 
-Close-Obs
+Close-Obs $own
 Remove-Item build_x64\rundir\RelWithDebInfo\config\obs-studio\.sentinel\run_* -ErrorAction SilentlyContinue
 
 

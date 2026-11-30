@@ -20,7 +20,7 @@ Need a change outside your files? Message the coordinator instead of editing it.
   myobs\scripts\with_lock.bat myobs\scripts\build.bat
   myobs\scripts\with_lock.bat powershell -NoProfile -ExecutionPolicy Bypass -File myobs\scripts\test_run.ps1 -Out .cache\<lane>-shot.png -Pattern "myobs|error" -Collection "<lane>-test"
   ```
-  `test_run.ps1` starts myobs, screenshots the main window, prints matching log lines and closes it.
+  `test_run.ps1` starts myobs, screenshots the main window, prints matching log lines and closes it. If myobs is already running it refuses (exit 2): that is the user's copy (virtual camera, streams). Never close or kill it, wait and ask the coordinator.
 - Test with your own scene collection: write `build_x64\rundir\RelWithDebInfo\config\obs-studio\basic\scenes\<lane>-test.json`
   (copy the structure of `Untitled.json`, add your sources/filters with settings) and pass `-Collection "<lane>-test"`.
   Do not modify `Untitled.json`.
