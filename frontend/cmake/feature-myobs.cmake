@@ -7,8 +7,11 @@ target_sources(
     myobs/MyobsAutoSwitcher.cpp
     myobs/MyobsBackup.cpp
     myobs/MyobsChapters.cpp
+    myobs/MyobsChat.cpp
+    myobs/MyobsClips.cpp
     myobs/MyobsCollectionData.cpp
     myobs/MyobsCommandPalette.cpp
+    myobs/MyobsCompactStats.cpp
     myobs/MyobsControl.cpp
     myobs/MyobsControl.hpp
     myobs/MyobsDownstreamKeyer.cpp

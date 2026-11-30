@@ -4,7 +4,8 @@
  * screenshots to MYOBS_UITEST_OUT. Steps: dsk:add:<scene>, dsk:show:<i>, dsk:hide:<i>,
  * notes:set:<html>, notes:log, quick:search:<text>, quick:fav:<source>, tree:folder:<name>:<scene>...,
  * tree:collapse:<name>, tree:click:<scene>, bshot:program|source:<name>|region:XxYxWxH,
- * lt:new|set:<name>|<title>|show|hide|person:<name>|<title>|showperson:<i>, dock:<objectName>, scene:<name>, record:start|stop, save,
+ * lt:new|set:<name>|<title>|show|hide|person:<name>|<title>|showperson:<i>,
+ * chat:feed|overlay:on|overlay:off|source, clips:start|stop|clip|rename:<name>|delete|log, stats:log, dock:<objectName>, scene:<name>, record:start|stop, save,
  * wait:<ms>, shot:<name>, log, screenshot (program output, saved as program.png), rmrec. */
 #include "MyobsControl.hpp"
 
@@ -41,6 +42,12 @@ static void ControlTest(OBSBasic *main)
 			at(0, [main, arg]() { ShotTest(main, arg); });
 		} else if (name == "lt") {
 			at(0, [arg]() { LowerThirdsTest(arg); });
+		} else if (name == "chat") {
+			at(0, [arg]() { ChatTest(arg); });
+		} else if (name == "clips") {
+			at(0, [arg]() { ClipsTest(arg); });
+		} else if (name == "stats") {
+			at(0, [arg]() { StatsTest(arg); });
 		} else if (name == "tree") {
 			at(0, [arg]() { TreeTest(arg); });
 		} else if (name == "notes") {
@@ -117,5 +124,8 @@ void MyobsControlInit(OBSBasic *main)
 	InitRememberToTalk(main);
 	InitBetterScreenshot(main);
 	main->AddDockWidget(CreateLowerThirdsDock(main), Qt::RightDockWidgetArea);
+	main->AddDockWidget(CreateChatDock(main), Qt::RightDockWidgetArea);
+	main->AddDockWidget(CreateClipsDock(main), Qt::RightDockWidgetArea);
+	InitCompactStats(main);
 	ControlTest(main);
 }

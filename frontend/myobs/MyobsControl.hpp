@@ -20,6 +20,9 @@ QDockWidget *CreateSceneTreeDock(OBSBasic *main);
 void InitRememberToTalk(OBSBasic *main);
 void InitBetterScreenshot(OBSBasic *main);
 QDockWidget *CreateLowerThirdsDock(OBSBasic *main);
+QDockWidget *CreateChatDock(OBSBasic *main);
+QDockWidget *CreateClipsDock(OBSBasic *main);
+void InitCompactStats(OBSBasic *main);
 
 /* test hooks */
 void DskTest(const QString &arg);
@@ -28,5 +31,8 @@ void QuickTest(const QString &arg);
 void TreeTest(const QString &arg);
 void ShotTest(OBSBasic *main, const QString &arg);
 void LowerThirdsTest(const QString &arg);
+void ChatTest(const QString &arg);
+void ClipsTest(const QString &arg);
+void StatsTest(const QString &arg);
 
 } // namespace myobs
