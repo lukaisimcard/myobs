@@ -9,9 +9,10 @@ cd /d "%~dp0..\.."
 if not exist .cache mkdir .cache
 set LOCK=.cache\myobs.lock
 :wait
-mkdir "%LOCK%" 2>nul || (timeout /t 5 /nobreak >nul & goto wait)
+mkdir "%LOCK%" 2>nul || (ping -n 6 127.0.0.1 >nul & goto wait)
 echo %DATE% %TIME% %*> "%LOCK%\owner.txt"
 call %*
 set RC=%ERRORLEVEL%
 rmdir /s /q "%LOCK%"
 exit /b %RC%
+
