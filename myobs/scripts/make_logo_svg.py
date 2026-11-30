@@ -25,6 +25,7 @@ TARGETS = [
     ("frontend/cmake/linux/icons/obs-logo-scalable.svg", "full"),  # Linux/FreeBSD app icon
     ("frontend/forms/images/obs_macos.svg", "template"),           # macOS tray
     ("frontend/forms/images/obs_paused_macos.svg", "paused"),      # macOS tray, paused
+    ("frontend/forms/images/tray_active_macos.svg", "active"),     # macOS tray, live (inverted)
 ]
 
 
@@ -128,9 +129,14 @@ def svg(variant="full", size=1024):
     if variant == "full":
         body.append('<circle r="%s" fill="#000"/>' % f(L.DISC_R))
     body.append('<g %s%s>' % (glyph, flip))
-    body.append('<path fill-rule="evenodd" d="%s"/>' % ring_path())
-    for d in blade_paths():
-        body.append('<path d="%s"/>' % d)
+    if variant == "active":  # inverted: white disc with the glyph cut out
+        disc = region_path([(0, 0, L.DISC_R, True)])
+        body.append('<path fill-rule="evenodd" d="%s"/>'
+                    % (disc + ring_path() + "".join(blade_paths())))
+    else:
+        body.append('<path fill-rule="evenodd" d="%s"/>' % ring_path())
+        for d in blade_paths():
+            body.append('<path d="%s"/>' % d)
     body.append("</g>")
     return ('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="-1 -1 2 2">\n%s\n</svg>\n'
             % (size, size, "\n".join(body)))
@@ -148,6 +154,10 @@ def main():
     if "--write" in sys.argv:
         for rel, variant in TARGETS:
             save(os.path.join(ROOT, rel), svg(variant, 1024 if variant == "full" else 32))
+    else:
+        print("frontend targets (pass --write):")
+        for rel, variant in TARGETS:
+            print("  ", rel, "(%s)" % variant)
 
 
 if __name__ == "__main__":
