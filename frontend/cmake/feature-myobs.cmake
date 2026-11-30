@@ -28,4 +28,5 @@ target_sources(
     myobs/MyobsSettingsSearch.cpp
     myobs/MyobsTalk.cpp
     myobs/MyobsTemplates.cpp
+    myobs/MyobsTheme.cpp
 )

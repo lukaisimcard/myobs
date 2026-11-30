@@ -183,7 +183,7 @@ protected:
 		const int xYellow = x(-20.0f), xRed = x(-9.0f);
 		for (int c = 0; c < 2; c++) {
 			int y = c * (barH + 1);
-			p.fillRect(0, y, w, barH, QColor(40, 40, 46));
+			p.fillRect(0, y, w, barH, palette().color(QPalette::Button)); /* follows the theme */
 			int xp = x(peak[c]);
 			p.fillRect(0, y, min(xp, xYellow), barH, QColor(76, 200, 90));
 			if (xp > xYellow)

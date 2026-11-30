@@ -63,7 +63,7 @@ void Notify(OBSBasic *main, const QString &text, bool warning)
 		toast->setAttribute(Qt::WA_TransparentForMouseEvents);
 	}
 	toast->setStyleSheet(QString("QLabel#myobsToast { background: %1; color: white; border-radius: 6px; }")
-				     .arg(warning ? "rgba(170, 60, 40, 235)" : "rgba(20, 110, 100, 235)"));
+				     .arg(warning ? "rgba(170, 60, 40, 235)" : "rgba(98, 54, 224, 235)"));
 	toast->setText(text);
 	toast->setFixedWidth(360);
 	toast->adjustSize();
@@ -125,6 +125,7 @@ using namespace myobs;
 
 void MyobsUiTest(OBSBasic *main);
 void MyobsControlInit(OBSBasic *main);
+void MyobsThemeInit(OBSBasic *main);
 
 static void InsertAfter(QMenu *menu, QAction *anchor, QAction *action)
 {
@@ -139,6 +140,7 @@ static void InsertAfter(QMenu *menu, QAction *anchor, QAction *action)
 void MyobsInit(OBSBasic *main)
 {
 	Ui::OBSBasic *ui = MyobsBridge::ui(main);
+	MyobsThemeInit(main); /* MyobsTheme.cpp: myobs Black migration, dock title caps */
 
 	/* File > Restore Backup... */
 	QAction *restore = new QAction(T("Myobs.Backup.Restore"), main);

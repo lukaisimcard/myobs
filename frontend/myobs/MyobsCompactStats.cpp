@@ -72,7 +72,7 @@ public:
 	CompactStats(OBSBasic *main_, QWidget *parent) : QFrame(parent), main(main_)
 	{
 		setObjectName("myobsCompactStats");
-		setStyleSheet("#myobsCompactStats { background: rgba(128,128,128,30); border-radius: 4px; }");
+		setStyleSheet("#myobsCompactStats { background: transparent; border: 1px solid rgba(128,128,128,60); border-radius: 6px; }");
 		auto *g = new QGridLayout(this);
 		g->setContentsMargins(6, 4, 6, 4);
 		g->setHorizontalSpacing(12);
