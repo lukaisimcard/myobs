@@ -43,6 +43,7 @@ struct m3d_fx {
 	gs_effect_t *e;
 	gs_eparam_t *world, *nrm, *vp, *cam_pos;
 	gs_eparam_t *base_color, *base_tex, *nrm_tex, *mat_par, *mat_par2, *emissive, *uv_par;
+	gs_eparam_t *em_tex, *mr_tex, *mat_par3;
 	gs_eparam_t *l_pos, *l_dir, *l_col, *l_par, *light_count, *ambient, *fog_col, *fog_par;
 	gs_eparam_t *sh_tex0, *sh_tex1, *sh_vp0, *sh_vp1, *sh_par;
 	gs_eparam_t *image, *bg_top, *bg_bottom, *texel, *line_color;

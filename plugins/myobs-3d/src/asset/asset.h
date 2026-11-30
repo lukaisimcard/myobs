@@ -58,6 +58,8 @@ struct m3d_texture {
 
 	/* engine: decoded pixels (format of rgba when not RGBA8, 0 = GS_RGBA) and GPU texture */
 	int gs_format;
+	uint8_t *mips;        /* engine: mip levels 1..n-1 packed (4 bytes per pixel formats), or NULL */
+	uint32_t num_levels;  /* engine: levels incl. level 0 (0/1 = no mips) */
 	gs_texture_t *tex;
 	bool failed;
 };

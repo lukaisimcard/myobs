@@ -315,14 +315,24 @@ static void src_update(void *data, obs_data_t *st)
 	m3d_scene_lock(s->scene);
 	if (!s->loaded) {
 		obs_data_t *d = obs_data_get_obj(st, "scene");
+		s->loaded = true;
 		if (d) {
 			m3d_scene_load(s->scene, d);
 			obs_data_release(d);
+			/* the scene JSON owns the environment: mirror it into the property keys */
+			env_to_settings(s->scene, st);
+			m3d_scene_unlock(s->scene);
+			return;
 		}
-		s->loaded = true;
 		if (!m3d_scene_node_count(s->scene) && getenv("MYOBS3D_DEMO")) {
 			const char *la = getenv("MYOBS3D_LAYER_A"), *lb = getenv("MYOBS3D_LAYER_B");
 			build_demo(s->scene, la, lb);
+			if (getenv("MYOBS3D_DEMO_RT")) { /* test hook: JSON save/load round trip */
+				char *j = m3d_scene_to_json(s->scene);
+				blog(LOG_INFO, "[myobs-3d] rt json %s", j);
+				m3d_scene_from_json(s->scene, j);
+				bfree(j);
+			}
 			env_to_settings(s->scene, st);
 			m3d_scene_unlock(s->scene);
 			return; /* keep the demo environment */
@@ -501,30 +511,6 @@ static void src_render(void *data, gs_effect_t *unused)
 		}
 	}
 	if (s->dump_path && s->frames == s->dump_frame) {
-		struct vec3 pts[3];
-		vec3_set(&pts[0], 0, 0, 0);
-		vec3_set(&pts[1], -2.2f, 0.5f, 0.3f);
-		vec3_set(&pts[2], 0, 0.6f, 1.2f);
-		blog(LOG_INFO, "[myobs-3d] dbg eye %.2f %.2f %.2f fov %.1f near %.3f far %.1f", v.eye.x, v.eye.y, v.eye.z, v.fov,
-		     v.znear, v.zfar);
-		for (int i = 0; i < 3; i++) {
-			float px = -1, py = -1;
-			bool ok = m3d_view_project(&v, w, h, &pts[i], &px, &py);
-			blog(LOG_INFO, "[myobs-3d] dbg p%d -> %d %.1f %.1f", i, ok, px, py);
-		}
-		const struct matrix4 *m = &v.view_proj;
-		const char *lnames[2] = {getenv("MYOBS3D_LAYER_A"), getenv("MYOBS3D_LAYER_B")};
-		for (int i = 0; i < 2; i++) {
-			obs_source_t *ls = lnames[i] ? obs_get_source_by_name(lnames[i]) : NULL;
-			blog(LOG_INFO, "[myobs-3d] dbg layer %s: %p %ux%u", lnames[i] ? lnames[i] : "-", (void *)ls,
-			     ls ? obs_source_get_width(ls) : 0, ls ? obs_source_get_height(ls) : 0);
-			obs_source_release(ls);
-		}
-		blog(LOG_INFO, "[myobs-3d] dbg vp %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f",
-		     m->x.x, m->x.y, m->x.z, m->x.w, m->y.x, m->y.y, m->y.z, m->y.w, m->z.x, m->z.y, m->z.z, m->z.w, m->t.x,
-		     m->t.y, m->t.z, m->t.w);
-	}
-	if (s->dump_path && s->frames == s->dump_frame) {
 		if (!s->stage)
 			s->stage = gs_stagesurface_create(w, h, GS_RGBA);
 		if (s->stage) {
@@ -532,9 +518,13 @@ static void src_render(void *data, gs_effect_t *unused)
 			uint8_t *px;
 			uint32_t ls;
 			if (gs_stagesurface_map(s->stage, &px, &ls)) {
-				write_tga(s->dump_path, px, ls, w, h);
+				struct dstr p = {0};
+				dstr_copy(&p, s->dump_path);
+				dstr_replace(&p, "{name}", obs_source_get_name(s->src));
+				write_tga(p.array, px, ls, w, h);
 				gs_stagesurface_unmap(s->stage);
-				blog(LOG_INFO, "[myobs-3d] dumped %s", s->dump_path);
+				blog(LOG_INFO, "[myobs-3d] dumped %s", p.array);
+				dstr_free(&p);
 			}
 		}
 	}

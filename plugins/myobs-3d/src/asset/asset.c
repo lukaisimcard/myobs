@@ -135,6 +135,7 @@ void m3d_asset_free(m3d_asset *a)
 		bfree(t->data);
 		bfree(t->mime);
 		bfree(t->rgba);
+		bfree(t->mips);
 	}
 	bfree(a->textures);
 	for (uint32_t i = 0; i < a->num_nodes; i++)
@@ -338,9 +339,84 @@ void m3d_asset_finalize(m3d_asset *a)
 	memcpy(a->aabb_max, amx, sizeof(amx));
 }
 
+/* CPU mip chain (box filter) for 4-byte formats. libobs GS_BUILD_MIPMAPS with initial data passes only level 0
+ * to CreateTexture2D(MipLevels = 0), which makes the driver read past the array and crash. */
+static uint8_t *build_mips(const uint8_t *px, uint32_t w, uint32_t h, uint32_t *levels)
+{
+	uint32_t n = 1, tw = w, th = h;
+	size_t total = 0;
+	while (tw > 1 || th > 1) {
+		tw = tw > 1 ? tw / 2 : 1;
+		th = th > 1 ? th / 2 : 1;
+		total += (size_t)tw * th * 4;
+		n++;
+	}
+	*levels = n;
+	if (n <= 1)
+		return NULL;
+	uint8_t *out = bmalloc(total);
+	const uint8_t *src = px;
+	uint32_t sw = w, sh = h;
+	uint8_t *dst = out;
+	for (uint32_t l = 1; l < n; l++) {
+		uint32_t dw = sw > 1 ? sw / 2 : 1, dh = sh > 1 ? sh / 2 : 1;
+		for (uint32_t y = 0; y < dh; y++) {
+			uint32_t y0 = y * 2 < sh ? y * 2 : sh - 1, y1 = y * 2 + 1 < sh ? y * 2 + 1 : y0;
+			const uint8_t *r0 = src + (size_t)y0 * sw * 4, *r1 = src + (size_t)y1 * sw * 4;
+			uint8_t *o = dst + (size_t)y * dw * 4;
+			for (uint32_t x = 0; x < dw; x++) {
+				uint32_t x0 = x * 2 < sw ? x * 2 : sw - 1, x1 = x * 2 + 1 < sw ? x * 2 + 1 : x0;
+				for (int c = 0; c < 4; c++)
+					o[x * 4 + c] = (uint8_t)((r0[x0 * 4 + c] + r0[x1 * 4 + c] + r1[x0 * 4 + c] +
+								  r1[x1 * 4 + c] + 2) >> 2);
+			}
+		}
+		src = dst;
+		dst += (size_t)dw * dh * 4;
+		sw = dw;
+		sh = dh;
+	}
+	return out;
+}
+
+static bool fmt_is_4byte(enum gs_color_format f)
+{
+	return f == GS_RGBA || f == GS_BGRA || f == GS_BGRX || f == GS_RGBA_UNORM || f == GS_BGRA_UNORM ||
+	       f == GS_BGRX_UNORM;
+}
+
+/* creates a texture from level 0 + optional packed mips (graphics thread) */
+static gs_texture_t *create_tex(uint32_t w, uint32_t h, enum gs_color_format fmt, const uint8_t *px, const uint8_t *mips,
+				uint32_t levels)
+{
+	if (!mips || levels <= 1) {
+		const uint8_t *d = px;
+		return gs_texture_create(w, h, fmt, 1, &d, 0);
+	}
+	const uint8_t **data = bmalloc(sizeof(uint8_t *) * levels);
+	data[0] = px;
+	const uint8_t *p = mips;
+	uint32_t lw = w, lh = h;
+	for (uint32_t l = 1; l < levels; l++) {
+		lw = lw > 1 ? lw / 2 : 1;
+		lh = lh > 1 ? lh / 2 : 1;
+		data[l] = p;
+		p += (size_t)lw * lh * 4;
+	}
+	gs_texture_t *t = gs_texture_create(w, h, fmt, levels, data, 0);
+	bfree((void *)data);
+	return t;
+}
+
 /* CPU decode of textures (any thread) so the graphics thread only uploads */
 static void decode_textures(m3d_asset *a)
 {
+	for (uint32_t i = 0; i < a->num_textures; i++) {
+		struct m3d_texture *t = &a->textures[i];
+		if (t->rgba && !t->mips && !t->failed && t->width && t->height &&
+		    fmt_is_4byte(t->gs_format ? (enum gs_color_format)t->gs_format : GS_RGBA))
+			t->mips = build_mips(t->rgba, t->width, t->height, &t->num_levels);
+	}
 	for (uint32_t i = 0; i < a->num_textures; i++) {
 		struct m3d_texture *t = &a->textures[i];
 		if (t->rgba || t->failed)
@@ -384,6 +460,8 @@ static void decode_textures(m3d_asset *a)
 		t->width = cx;
 		t->height = cy;
 		t->gs_format = fmt;
+		if (fmt_is_4byte(fmt))
+			t->mips = build_mips(px, cx, cy, &t->num_levels);
 	}
 }
 
@@ -458,8 +536,7 @@ void m3d_asset_upload(m3d_asset *a)
 		if (t->tex || !t->rgba || !t->width || !t->height)
 			continue;
 		enum gs_color_format fmt = t->gs_format ? (enum gs_color_format)t->gs_format : GS_RGBA;
-		const uint8_t *data = t->rgba;
-		t->tex = gs_texture_create(t->width, t->height, fmt, 1, &data, GS_BUILD_MIPMAPS);
+		t->tex = create_tex(t->width, t->height, fmt, t->rgba, t->mips, t->num_levels);
 		if (!t->tex)
 			t->failed = true;
 	}
@@ -612,8 +689,10 @@ gs_texture_t *m3d_texture_cache_get(const char *path)
 	uint8_t *px = gs_create_texture_file_data(path, &fmt, &cx, &cy);
 	gs_texture_t *tex = NULL;
 	if (px && cx && cy) {
-		const uint8_t *d = px;
-		tex = gs_texture_create(cx, cy, fmt, 1, &d, GS_BUILD_MIPMAPS);
+		uint32_t levels = 1;
+		uint8_t *mips = fmt_is_4byte(fmt) ? build_mips(px, cx, cy, &levels) : NULL;
+		tex = create_tex(cx, cy, fmt, px, mips, levels);
+		bfree(mips);
 	} else {
 		blog(LOG_WARNING, "[myobs-3d] texture could not be loaded: %s", path);
 	}

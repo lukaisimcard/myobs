@@ -45,6 +45,9 @@ gs_effect_t *m3d_render_effect(void)
 		P(mat_par);
 		P(mat_par2);
 		P(emissive);
+		P(mat_par3);
+		f->em_tex = gs_effect_get_param_by_name(e, "em_tex");
+		f->mr_tex = gs_effect_get_param_by_name(e, "mr_tex");
 		P(uv_par);
 		P(l_pos);
 		P(l_dir);
@@ -211,6 +214,7 @@ void m3d_layer_matrix(struct m3d_node *n, const struct m3d_view *v, struct matri
 /* ---- shared geometry ---- */
 
 static gs_vertbuffer_t *g_quad_vb; /* layer quad: -0.5..0.5 on XY, normal +Z, uv top-left */
+static gs_texture_t *g_dummy_shadow;
 static gs_indexbuffer_t *g_quad_ib;
 
 static gs_vertbuffer_t *make_vb(uint32_t n, const struct vec3 *pts, const struct vec3 *nrm, const struct vec2 *uv)
@@ -359,7 +363,7 @@ static gs_texture_t *rt_source_texture(struct node_rt *rt, const char *name, obs
 
 struct rmat {
 	struct vec4 color;
-	gs_texture_t *tex, *ntex;
+	gs_texture_t *tex, *ntex, *etex, *mrtex;
 	float metallic, rough, cutoff, unlit, nscale, opacity;
 	struct vec3 emissive;
 	bool blend, double_sided, premul, opaque_tex, layer_tech, receive, cast;
@@ -475,6 +479,10 @@ static void resolve_asset_material(struct rmat *o, m3d_asset *a, int mi, bool no
 		o->tex = a->textures[m->base_tex].tex;
 	if (normal_maps && m->normal_tex >= 0 && (uint32_t)m->normal_tex < a->num_textures)
 		o->ntex = a->textures[m->normal_tex].tex;
+	if (m->emissive_tex >= 0 && (uint32_t)m->emissive_tex < a->num_textures)
+		o->etex = a->textures[m->emissive_tex].tex;
+	if (m->mr_tex >= 0 && (uint32_t)m->mr_tex < a->num_textures)
+		o->mrtex = a->textures[m->mr_tex].tex;
 	o->metallic = m->metallic;
 	o->rough = m->roughness;
 	o->cutoff = m->alpha_mode == M3D_ALPHA_MASK ? fmaxf(m->alpha_cutoff, 0.001f) : 0.0f;
@@ -733,6 +741,11 @@ static void set_frame_params(m3d_renderer *r, struct m3d_fx *fx, const struct m3
 	m3d_set_mat(fx->vp, &v->view_proj);
 	/* shadows */
 	gs_texture_t *s0 = NULL, *s1 = NULL;
+	/* every uniform must hold a value or libobs skips the draw ("Not all shader parameters were set") */
+	struct matrix4 ident;
+	matrix4_identity(&ident);
+	m3d_set_mat(fx->sh_vp0, &ident);
+	m3d_set_mat(fx->sh_vp1, &ident);
 	for (int i = 0; i < r->num_lights; i++) {
 		struct light_item *l = &r->lights[i];
 		if (l->shadow_index == 0) {
@@ -743,8 +756,21 @@ static void set_frame_params(m3d_renderer *r, struct m3d_fx *fx, const struct m3
 			m3d_set_mat(fx->sh_vp1, &l->vp);
 		}
 	}
+	if (!s0 || !s1) {
+		/* never leave the shadow slots unbound or pointing at another renderer's (possibly destroyed or
+		 * currently bound as target) texture: bind a 1x1 "fully lit" depth texture */
+		if (!g_dummy_shadow) {
+			float one = 1.0f;
+			const uint8_t *d = (const uint8_t *)&one;
+			g_dummy_shadow = gs_texture_create(1, 1, GS_R32F, 1, &d, 0);
+		}
+		if (!s0)
+			s0 = g_dummy_shadow;
+		if (!s1)
+			s1 = g_dummy_shadow;
+	}
 	gs_effect_set_texture(fx->sh_tex0, s0);
-	gs_effect_set_texture(fx->sh_tex1, s1 ? s1 : s0);
+	gs_effect_set_texture(fx->sh_tex1, s1);
 	float texel = r->shadow_size ? 1.0f / (float)r->shadow_size : 0.0f;
 	struct vec4 sp;
 	/* bias in NDC depth: shadow_bias texels worth, normal offset grows with the directional box size */
@@ -774,6 +800,11 @@ static void set_item_params(struct m3d_fx *fx, const struct draw_item *it)
 	gs_effect_set_vec4(fx->mat_par2, &p2);
 	gs_effect_set_vec4(fx->emissive, &em);
 	gs_effect_set_vec4(fx->uv_par, &uvp);
+	struct vec4 p3;
+	vec4_set(&p3, m->etex ? 1.0f : 0.0f, m->mrtex ? 1.0f : 0.0f, 0, 0);
+	gs_effect_set_vec4(fx->mat_par3, &p3);
+	gs_effect_set_texture(fx->em_tex, m->etex);
+	gs_effect_set_texture(fx->mr_tex, m->mrtex);
 }
 
 static void draw_item(const struct draw_item *it)
@@ -1084,6 +1115,8 @@ void m3d_render_module_free(void)
 	obs_enter_graphics();
 	m3d_render_collect_garbage();
 	gs_vertexbuffer_destroy(g_quad_vb);
+	gs_texture_destroy(g_dummy_shadow);
+	g_dummy_shadow = NULL;
 	gs_indexbuffer_destroy(g_quad_ib);
 	g_quad_vb = NULL;
 	g_quad_ib = NULL;

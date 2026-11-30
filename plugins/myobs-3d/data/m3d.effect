@@ -14,6 +14,9 @@ uniform texture2d nrm_tex;
 uniform float4 mat_par;  // x metallic, y roughness, z alpha cutoff (0 = none), w unlit
 uniform float4 mat_par2; // x has base tex, y has normal map, z normal scale, w opacity
 uniform float4 emissive; // rgb * strength
+uniform texture2d em_tex;  // emissive (sRGB), multiplied by emissive
+uniform texture2d mr_tex;  // glTF metallic-roughness: g rough, b metal (linear), multiplied by mat_par.xy
+uniform float4 mat_par3; // x has emissive tex, y has metal/rough tex
 uniform float4 uv_par;   // x flip u (layer back side), y receive shadows, z source layer (straight rgb), w -
 
 // lights: pos.xyz type(w: 0 dir, 1 point, 2 spot), dir.xyz (pointing from light), color.rgb*intensity range(w),
@@ -200,7 +203,12 @@ float3 shade(float3 albedo, float3 N, float3 V, float3 wpos, float metallic, flo
 		float3 kd = (1.0 - F) * (1.0 - metallic);
 		Lo += (kd * albedo + spec * 3.14159265) * lc.rgb * (NdotL * att);
 	}
-	float3 amb = ambient.rgb * albedo * (1.0 - metallic * 0.6) + ambient.rgb * F0 * metallic * 0.6;
+	/* ambient: diffuse + a cheap hemisphere reflection so metals are not black without an environment map */
+	float3 R = reflect(-V, N);
+	float sky = saturate(R.y * 0.5 + 0.5);
+	float3 env = ambient.rgb * lerp(0.35, 2.2, sky * sky) * lerp(1.0, 0.6, rough);
+	float3 Fa = F0 + (max(float3(1.0 - rough, 1.0 - rough, 1.0 - rough), F0) - F0) * pow(1.0 - NdotV, 5.0);
+	float3 amb = ambient.rgb * albedo * (1.0 - metallic) + env * Fa;
 	return Lo + amb;
 }
 
@@ -229,9 +237,18 @@ float4 PSLit(VertOut i) : TARGET
 			tn.xy *= mat_par2.z;
 			N = normalize(T * tn.x + B * tn.y + N * max(tn.z, 0.001));
 		}
-		col = shade(albedo, N, V, i.wpos, mat_par.x, mat_par.y);
+		float metal = mat_par.x, rough = mat_par.y;
+		if (mat_par3.y > 0.5) {
+			float4 mr = mr_tex.Sample(lin_wrap, uv);
+			rough = clamp(rough * mr.g, 0.03, 1.0);
+			metal *= mr.b;
+		}
+		col = shade(albedo, N, V, i.wpos, metal, rough);
 	}
-	col += emissive.rgb;
+	float3 em = emissive.rgb;
+	if (mat_par3.x > 0.5)
+		em *= to_linear(em_tex.Sample(lin_wrap, uv).rgb);
+	col += em;
 	col = apply_fog(to_srgb(col), i.wpos);
 	// premultiplied output
 	return float4(col * alpha, alpha);
