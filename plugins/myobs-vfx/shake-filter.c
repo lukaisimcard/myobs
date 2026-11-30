@@ -27,7 +27,11 @@ struct shake_filter {
 	float zoom_duration;
 	float zoom_attack;
 	int zoom_easing;
-	float handheld; /* 0..1 */
+	float handheld; /* 0..3, overall amount */
+	float hh_x, hh_y, hh_roll, hh_speed, hh_breathe, hh_jitter, hh_bob, hh_lag;
+	int hh_style;
+	float hh_t;                 /* sway clock, advances with speed */
+	float hh_sx, hh_sy, hh_sr;  /* smoothed (lagged) sway */
 	bool overscan;
 
 	/* audio react */
@@ -66,6 +70,15 @@ static void shake_update(void *data, obs_data_t *s)
 	f->zoom_attack = (float)obs_data_get_double(s, "zoom_attack");
 	f->zoom_easing = (int)obs_data_get_int(s, "zoom_easing");
 	f->handheld = (float)obs_data_get_double(s, "handheld") / 100.0f;
+	f->hh_x = (float)obs_data_get_double(s, "hh_x");
+	f->hh_y = (float)obs_data_get_double(s, "hh_y");
+	f->hh_roll = (float)obs_data_get_double(s, "hh_roll");
+	f->hh_speed = (float)obs_data_get_double(s, "hh_speed");
+	f->hh_breathe = (float)obs_data_get_double(s, "hh_breathe") / 100.0f;
+	f->hh_jitter = (float)obs_data_get_double(s, "hh_jitter") / 100.0f;
+	f->hh_bob = (float)obs_data_get_double(s, "hh_bob");
+	f->hh_lag = (float)obs_data_get_double(s, "hh_lag") / 100.0f;
+	f->hh_style = (int)obs_data_get_int(s, "hh_style");
 	f->overscan = obs_data_get_bool(s, "overscan");
 
 	f->beat_shake = obs_data_get_bool(s, "ar_beat_shake");
@@ -229,10 +242,58 @@ static void shake_tick(void *data, float seconds)
 	}
 
 	if (f->handheld > 0.0f) {
-		const float t = f->time;
-		ox += f->handheld * 12.0f * (sinf(t * 0.73f) * 0.6f + sinf(t * 1.71f + 1.0f) * 0.4f);
-		oy += f->handheld * 9.0f * (sinf(t * 0.61f + 2.0f) * 0.6f + sinf(t * 1.37f + 0.5f) * 0.4f);
-		rot += f->handheld * 0.6f * sinf(t * 0.53f + 0.7f);
+		/* style presets scale the user's settings: smooth = gimbal-ish, normal handheld,
+		 * nervous = faster and shakier, walking = adds a step bob */
+		static const float style_speed[] = {0.6f, 1.0f, 1.8f, 1.0f};
+		static const float style_jit[] = {0.0f, 1.0f, 2.5f, 1.0f};
+		const int st = f->hh_style >= 0 && f->hh_style < 4 ? f->hh_style : 1;
+		f->hh_t += seconds * f->hh_speed * style_speed[st];
+		if (f->hh_t > 3600.0f)
+			f->hh_t -= 3600.0f;
+		const float t = f->hh_t;
+		const float a = f->handheld;
+
+		/* slow drift: incommensurate sines so it never visibly loops */
+		float sx = sinf(t * 0.73f) * 0.5f + sinf(t * 1.71f + 1.0f) * 0.3f + sinf(t * 0.29f + 4.0f) * 0.2f;
+		float sy = sinf(t * 0.61f + 2.0f) * 0.5f + sinf(t * 1.37f + 0.5f) * 0.3f + sinf(t * 0.23f + 1.3f) * 0.2f;
+		float sr = sinf(t * 0.53f + 0.7f) * 0.7f + sinf(t * 1.13f + 2.9f) * 0.3f;
+
+		/* micro jitter: fast small tremor of a hand holding a camera */
+		const float j = f->hh_jitter * style_jit[st];
+		if (j > 0.0f) {
+			sx += j * 0.18f * (sinf(t * 7.3f + 0.4f) * 0.6f + sinf(t * 13.1f + 2.2f) * 0.4f);
+			sy += j * 0.18f * (sinf(t * 8.1f + 1.7f) * 0.6f + sinf(t * 11.7f + 0.9f) * 0.4f);
+			sr += j * 0.15f * sinf(t * 9.7f + 3.1f);
+		}
+
+		float tx = a * f->hh_x * sx, ty = a * f->hh_y * sy, tr = a * f->hh_roll * sr;
+
+		/* walking: vertical bob on each step, slight side to side every two steps */
+		if (st == 3 && f->hh_bob > 0.0f) {
+			const float step = t * 2.0f * (float)M_PI * 0.9f;
+			ty += a * f->hh_bob * (fabsf(sinf(step)) - 0.64f);
+			tx += a * f->hh_bob * 0.4f * sinf(step * 0.5f);
+			tr += a * f->hh_bob * 0.03f * sinf(step * 0.5f + 0.3f);
+		}
+
+		/* weight / lag: heavier camera = smoother, slower response */
+		if (f->hh_lag > 0.0f) {
+			const float k = 1.0f - expf(-seconds / (0.02f + f->hh_lag * 0.6f));
+			f->hh_sx += (tx - f->hh_sx) * k;
+			f->hh_sy += (ty - f->hh_sy) * k;
+			f->hh_sr += (tr - f->hh_sr) * k;
+		} else {
+			f->hh_sx = tx;
+			f->hh_sy = ty;
+			f->hh_sr = tr;
+		}
+		ox += f->hh_sx;
+		oy += f->hh_sy;
+		rot += f->hh_sr;
+
+		/* breathing: slow zoom in and out */
+		if (f->hh_breathe > 0.0f)
+			scale *= 1.0f + a * f->hh_breathe * 0.5f * (1.0f + sinf(t * 0.42f + 0.6f));
 	}
 
 	f->off_x = ox;
@@ -356,8 +417,32 @@ static obs_properties_t *shake_properties(void *data)
 	obs_properties_add_button2(g, "test_punch", obs_module_text("Shake.TestPunch"), btn_punch, data);
 	obs_properties_add_group(props, "grp_punch", obs_module_text("Shake.GroupPunch"), OBS_GROUP_NORMAL, g);
 
-	p = obs_properties_add_float_slider(props, "handheld", obs_module_text("Shake.Handheld"), 0.0, 100.0, 1.0);
+	g = obs_properties_create();
+	p = obs_properties_add_float_slider(g, "handheld", obs_module_text("Shake.Handheld"), 0.0, 300.0, 1.0);
 	obs_property_float_set_suffix(p, "%");
+	p = obs_properties_add_list(g, "hh_style", obs_module_text("Shake.HHStyle"), OBS_COMBO_TYPE_LIST,
+				    OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(p, obs_module_text("Shake.HHStyle.Smooth"), 0);
+	obs_property_list_add_int(p, obs_module_text("Shake.HHStyle.Handheld"), 1);
+	obs_property_list_add_int(p, obs_module_text("Shake.HHStyle.Nervous"), 2);
+	obs_property_list_add_int(p, obs_module_text("Shake.HHStyle.Walking"), 3);
+	p = obs_properties_add_float_slider(g, "hh_x", obs_module_text("Shake.HHX"), 0.0, 200.0, 0.5);
+	obs_property_float_set_suffix(p, " px");
+	p = obs_properties_add_float_slider(g, "hh_y", obs_module_text("Shake.HHY"), 0.0, 200.0, 0.5);
+	obs_property_float_set_suffix(p, " px");
+	p = obs_properties_add_float_slider(g, "hh_roll", obs_module_text("Shake.HHRoll"), 0.0, 15.0, 0.05);
+	obs_property_float_set_suffix(p, "\xC2\xB0");
+	p = obs_properties_add_float_slider(g, "hh_speed", obs_module_text("Shake.HHSpeed"), 0.05, 5.0, 0.05);
+	obs_property_float_set_suffix(p, "x");
+	p = obs_properties_add_float_slider(g, "hh_jitter", obs_module_text("Shake.HHJitter"), 0.0, 100.0, 1.0);
+	obs_property_float_set_suffix(p, "%");
+	p = obs_properties_add_float_slider(g, "hh_breathe", obs_module_text("Shake.HHBreathe"), 0.0, 10.0, 0.1);
+	obs_property_float_set_suffix(p, "%");
+	p = obs_properties_add_float_slider(g, "hh_bob", obs_module_text("Shake.HHBob"), 0.0, 60.0, 0.5);
+	obs_property_float_set_suffix(p, " px");
+	p = obs_properties_add_float_slider(g, "hh_lag", obs_module_text("Shake.HHLag"), 0.0, 100.0, 1.0);
+	obs_property_float_set_suffix(p, "%");
+	obs_properties_add_group(props, "grp_handheld", obs_module_text("Shake.GroupHandheld"), OBS_GROUP_NORMAL, g);
 	obs_properties_add_bool(props, "overscan", obs_module_text("Shake.Overscan"));
 	vfx_audio_add_properties(props, shake_audio_props);
 	obs_properties_add_text(props, "hotkey_info", obs_module_text("Shake.HotkeyInfo"), OBS_TEXT_INFO);
@@ -375,6 +460,15 @@ static void shake_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "zoom_duration", 0.5);
 	obs_data_set_default_int(s, "zoom_easing", VFX_EASE_OUT_CUBIC);
 	obs_data_set_default_double(s, "handheld", 0.0);
+	obs_data_set_default_int(s, "hh_style", 1);
+	obs_data_set_default_double(s, "hh_x", 12.0);
+	obs_data_set_default_double(s, "hh_y", 9.0);
+	obs_data_set_default_double(s, "hh_roll", 0.6);
+	obs_data_set_default_double(s, "hh_speed", 1.0);
+	obs_data_set_default_double(s, "hh_jitter", 0.0);
+	obs_data_set_default_double(s, "hh_breathe", 0.0);
+	obs_data_set_default_double(s, "hh_bob", 8.0);
+	obs_data_set_default_double(s, "hh_lag", 0.0);
 	obs_data_set_default_bool(s, "overscan", true);
 
 	vfx_audio_defaults(s);
