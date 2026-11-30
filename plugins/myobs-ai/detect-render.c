@@ -320,8 +320,6 @@ static void build_mask(struct detect_filter *f, uint32_t cx, uint32_t cy)
 	gs_enable_blending(true);
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_ONE);
 	gs_blend_op(GS_BLEND_OP_MAX);
-	set_tex(e, "segtex", f->seg_tex);
-	set_f(e, "segtiles", (float)DT_SEG_TILES);
 	for (int i = 0; i < f->tracker.n; i++) {
 		const struct sort_track *t = &f->tracker.tracks[i];
 		if (!dt_track_visible(f, t))
@@ -345,6 +343,9 @@ static void build_mask(struct detect_filter *f, uint32_t cx, uint32_t cy)
 			float cw = fmaxf(c1x - c0x, 1.0f), ch = fmaxf(c1y - c0y, 1.0f);
 			set_v4(e, "segxf", 1.0f / cw, 1.0f / ch, (ccx - c0x) / cw, (ccy - c0y) / ch);
 			set_f(e, "segtile", (float)t->seg);
+			set_v2(e, "segu", 1.0f / (float)DT_SEG_TILES, (float)t->seg / (float)DT_SEG_TILES);
+			/* gs_technique_end resets every param, so the texture is set per draw */
+			set_tex(e, "segtex", f->seg_tex);
 		} else {
 			set_f(e, "segtile", -1.0f);
 		}
@@ -444,8 +445,6 @@ static void draw_stickers(struct detect_filter *f, uint32_t cx, uint32_t cy)
 {
 	gs_effect_t *e = f->effect;
 	const bool img = f->sticker_loaded && f->sticker.texture;
-	if (img)
-		set_tex(e, "bgtex", f->sticker.texture);
 	for (int i = 0; i < f->tracker.n; i++) {
 		const struct sort_track *t = &f->tracker.tracks[i];
 		if (!dt_track_visible(f, t))
@@ -462,6 +461,8 @@ static void draw_stickers(struct detect_filter *f, uint32_t cx, uint32_t cy)
 			sw = sh = fmaxf(w, h) * f->sticker_scale;
 		}
 		set_v2(e, "size", sw, sh);
+		if (img) /* params reset after every technique */
+			set_tex(e, "bgtex", f->sticker.texture);
 		draw_tech(e, img ? "Sticker" : "Smiley", mx - sw * 0.5f, my - sh * 0.5f, sw, sh);
 	}
 }

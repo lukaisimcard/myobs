@@ -16,7 +16,7 @@ const OrtApi *ai_ort(void);
 /* DXGI adapter description ("NVIDIA GeForce RTX 3060"), "" if unknown */
 void ai_adapter_name(int adapter, char *buf, size_t size);
 
-#define AI_MAX_IO 8
+#define AI_MAX_IO 16
 
 struct ai_session {
 	OrtSession *session;

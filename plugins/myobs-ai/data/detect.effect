@@ -18,7 +18,7 @@ uniform float feather = 1.0;     // mask edge softness px
 uniform float shape = 0.0;       // 0 rect, 1 rounded, 2 ellipse
 uniform float4 segxf = {1.0, 1.0, 0.0, 0.0};      // tile-local seg uv = p * xy + zw (p = px from the quad center)
 uniform float segtile = -1.0;     // tile index, < 0 = no segmentation
-uniform float segtiles = 8.0;    // tiles in the atlas
+uniform float2 segu = {1.0, 0.0}; // atlas u = tile_u * x + y
 uniform float invert = 0.0;
 uniform float2 pix = {0.01, 0.01};        // pixelate block in uv
 
@@ -82,7 +82,7 @@ float4 PSMaskBox(VertData v_in) : TARGET
 	if (segtile >= 0.0) {
 		float2 t = p * segxf.xy + segxf.zw;
 		float inside = step(0.0, t.x) * step(t.x, 1.0) * step(0.0, t.y) * step(t.y, 1.0);
-		float s = segtex.Sample(def_sampler, float2((segtile + saturate(t.x)) / segtiles, saturate(t.y))).r;
+		float s = segtex.Sample(def_sampler, float2(saturate(t.x) * segu.x + segu.y, saturate(t.y))).r;
 		a *= smoothstep(0.3, 0.7, s) * inside;
 	}
 	return float4(a, a, a, a);

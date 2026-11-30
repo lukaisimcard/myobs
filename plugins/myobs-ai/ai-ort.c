@@ -201,8 +201,10 @@ static bool read_io(struct ai_session *s)
 	size_t ni = 0, no = 0;
 	g_api->SessionGetInputCount(s->session, &ni);
 	g_api->SessionGetOutputCount(s->session, &no);
-	if (ni > AI_MAX_IO || no > AI_MAX_IO || !ni || !no)
+	if (ni > AI_MAX_IO || no > AI_MAX_IO || !ni || !no) {
+		blog(LOG_WARNING, "[myobs-ai] model has %zu inputs / %zu outputs (supported: 1 to %d)", ni, no, AI_MAX_IO);
 		return false;
+	}
 	for (size_t i = 0; i < ni; i++) {
 		OrtTypeInfo *ti = NULL;
 		if (failed(g_api->SessionGetInputName(s->session, i, alloc, &s->in_names[i]), "input name"))

@@ -32,8 +32,9 @@ bdir = os.path.join(root, "build_x64", "plugins", "myobs-ai", "RelWithDebInfo")
 pdir = os.path.join(td, "core", "myobs-ai")
 os.makedirs(os.path.join(pdir, "data", "models"), exist_ok=True)
 for f in ("onnxruntime.dll", "onnxruntime_providers_shared.dll", "DirectML.dll"):
-    if os.path.exists(os.path.join(bdir, f)):
-        shutil.copy2(os.path.join(bdir, f), pdir)
+    src_f, dst_f = os.path.join(bdir, f), os.path.join(pdir, f)
+    if os.path.exists(src_f) and (not os.path.exists(dst_f) or os.path.getsize(dst_f) != os.path.getsize(src_f)):
+        shutil.copy2(src_f, pdir)
 for m in glob.glob(os.path.join(bdir, "models", "*.onnx")):
     dst = os.path.join(pdir, "data", "models", os.path.basename(m))
     if not os.path.exists(dst) or os.path.getsize(dst) != os.path.getsize(m):

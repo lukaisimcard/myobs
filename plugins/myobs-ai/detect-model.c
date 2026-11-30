@@ -143,8 +143,10 @@ static struct ai_session *open_model(struct detect_filter *f, const char *file, 
 	if (s)
 		blog(LOG_INFO, "[myobs-ai] '%s': detection model %s on %s (loaded in %.0f ms)",
 		     obs_source_get_name(f->context), path, s->device, (double)(os_gettime_ns() - t0) / 1e6);
-	else
+	else {
 		set_device(f, obs_module_text("AI.Status.Failed"));
+		blog(LOG_WARNING, "[myobs-ai] '%s': could not open model %s", obs_source_get_name(f->context), path);
+	}
 	bfree(path);
 	return s;
 }
@@ -608,6 +610,10 @@ static double run_seg(struct detect_filter *f, const uint8_t *rgba, uint32_t w, 
 		const int C = (int)os_[3];
 		const int tile = r->seg_used;
 		const size_t rowb = (size_t)DT_SEG_TILES * DT_SEG_TILE;
+		double cover = 0.0;
+		int cover_n = 0;
+		const int tx0 = (int)((bx0 - sx0) / side * DT_SEG_TILE), tx1 = (int)((bx1 - sx0) / side * DT_SEG_TILE);
+		const int ty0 = (int)((by0 - sy0) / side * DT_SEG_TILE), ty1 = (int)((by1 - sy0) / side * DT_SEG_TILE);
 		for (int y = 0; y < DT_SEG_TILE; y++) {
 			uint8_t *dst = r->seg + (size_t)y * rowb + (size_t)tile * DT_SEG_TILE;
 			for (int x = 0; x < DT_SEG_TILE; x++) {
@@ -618,9 +624,17 @@ static double run_seg(struct detect_filter *f, const uint8_t *rgba, uint32_t w, 
 				s *= 0.25f;
 				s = s < 0.0f ? 0.0f : (s > 1.0f ? 1.0f : s);
 				dst[x] = (uint8_t)(s * 255.0f + 0.5f);
+				if (x >= tx0 && x < tx1 && y >= ty0 && y < ty1) {
+					cover += s;
+					cover_n++;
+				}
 			}
 		}
 		ai_value_free(out);
+		/* the segmenter missed this person (small, occluded, motion blur): a person fills a good part of
+		 * its box, otherwise keep the plain box shape so nothing leaks */
+		if (cover_n == 0 || cover / (double)cover_n < 0.25)
+			continue;
 		/* crop rectangle in box units */
 		const float bw = bx1 - bx0, bh = by1 - by0;
 		d->seg = tile;
@@ -682,16 +696,20 @@ void dt_worker_process(void *param, const uint8_t *rgba, uint32_t w, uint32_t h,
 	f->res[1] = tmp;
 	f->has_ready = true;
 	f->res_serial++;
-	f->st_pre += ms_pre;
-	f->st_inf += ms_inf;
-	f->st_post += ms_post;
-	f->st_seg += ms_seg;
-	f->st_total += total;
-	if (total > f->st_max)
-		f->st_max = total;
-	f->st_count++;
+	/* the first run includes model load and DirectML warm-up: keep it out of the timing stats */
+	const bool warmup = total > 500.0 && (f->res_serial <= 2 || total > 20.0 * (f->avg_total > 0.0 ? f->avg_total : 1e9));
+	if (!warmup) {
+		f->st_pre += ms_pre;
+		f->st_inf += ms_inf;
+		f->st_post += ms_post;
+		f->st_seg += ms_seg;
+		f->st_total += total;
+		if (total > f->st_max)
+			f->st_max = total;
+		f->st_count++;
+		f->avg_total = f->avg_total <= 0.0 ? total : f->avg_total * 0.9 + total * 0.1;
+	}
 	f->st_window_count++;
-	f->avg_total = f->avg_total <= 0.0 ? total : f->avg_total * 0.9 + total * 0.1;
 	if (!f->st_last_ns)
 		f->st_last_ns = now;
 	bool flush = now - f->st_last_ns >= 2000000000ULL;
