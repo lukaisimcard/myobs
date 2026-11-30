@@ -179,6 +179,9 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
   Tools > Aero Glass (Win11 acrylic caption, blurred menus). All colors are vars, so the Theme Editor accent applies.
 - **Theme Editor** (Tools > Theme Editor, MyobsThemeEditor.cpp): every theme variable in 13 tabs, quick accent/darkness/
   roundness/density/font, gradients, extra QSS, live preview; save user themes; share as .myobstheme (export/import, validated).
+- **Performance pass** (same output, checked by exact PNG diff): particles 0.22 -> 0.14 ms, Webcam Enhance 0.38 -> 0.27 ms and
+  skipped when neutral, Looks skipped at 0 intensity, ntsc-rs drawn 3x 1.37 -> 0.66 ms (runs once per frame), vertical canvas
+  not rendered while its dock is hidden, master meter/Health/stats/lower thirds idle when hidden. Profiling: MYOBS_UITEST perf:<s>.
 - **Control docks** (frontend/myobs): Downstream Keyer (overlay scenes on air over every scene, show/hide hotkeys, fade),
   Scene Notes (rich text per scene), Auto Scene Switcher (rules: window, idle, time, audio level, media end).
 - **More docks and tools** (frontend/myobs): Quick Access (search every source, properties/filters/interact, favourites),
