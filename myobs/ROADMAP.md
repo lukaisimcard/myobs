@@ -94,4 +94,4 @@ OBS merges stay easy.
 | Advanced Scene Switcher | Auto Scene Switcher dock | **done** |
 | Source Record | Source Record filter | **done** |
 | ntsc-rs (not a forum plugin) | NTSC / VHS live filter on the real ntsc-rs engine | **done** |
-| Aitum Vertical | Vertical canvas | planned |
+| Aitum Vertical | Vertical canvas | **done** (stream + virtual camera not tested live) |
