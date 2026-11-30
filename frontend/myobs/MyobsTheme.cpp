@@ -118,7 +118,7 @@ void GlassCaption(QWidget *w, bool on)
 	set(h, kDarkMode, &dark, sizeof(dark));
 	int backdrop = on ? 3 /* DWMSBT_TRANSIENTWINDOW, acrylic */ : 0 /* auto */;
 	HRESULT hr = set(h, kBackdrop, &backdrop, sizeof(backdrop));
-	DWORD border = on ? RGB(0x3A, 0x8E, 0xE6) : kColorDefault;
+	DWORD border = on ? RGB(0x6E, 0x6E, 0x6E) : kColorDefault;
 	set(h, kBorderColor, &border, sizeof(border));
 	if (w == App()->GetMainWindow())
 		blog(LOG_INFO, "[myobs] Aero Glass caption %s (backdrop hr=0x%08lx)", on ? "on" : "off", (unsigned long)hr);

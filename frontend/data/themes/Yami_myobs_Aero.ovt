@@ -1,11 +1,11 @@
 /* ------------------------------------------------------------------------- *
  * myobs Aero Dark
  *
- * Windows 7 Aero, but dark: smoked blue-grey glass panels with a light top
- * sheen, glossy two-tone "pill" buttons, sky blue (#3A8EE6 / #66B3FF) hover
+ * Windows 7 Aero, but dark: smoked black glass panels with a light top
+ * sheen, glossy two-tone "pill" buttons, silver / white glass hover
  * and focus, Explorer style selection boxes, caption-like dock titles,
  * glossy scrollbars, property-sheet tabs, menus with the Win7 icon gutter,
- * glossy blue Start buttons that turn to red glass when live.
+ * glossy silver Start buttons that turn to red glass when live.
  *
  * A Variant Theme (Style) for Yami, so upstream Yami changes keep working.
  * "myobs Black" and the older teal "myobs" theme stay available in Settings.
@@ -23,56 +23,56 @@
 
 @OBSThemeVars {
     /* Blue-grey neutrals (Yami refers to the grey scale directly) */
-    --grey1: #4A5568;
-    --grey2: #3A4454;
-    --grey3: #2C3542;
-    --grey4: #232A35;
-    --grey5: #1C222B;
-    --grey6: #161B22;
-    --grey7: #11151B;
-    --grey8: #0B0E13;
+    --grey1: #3C3C3C;
+    --grey2: #1E1E1E;
+    --grey3: #171717;
+    --grey4: #131313;
+    --grey5: #0F0F0F;
+    --grey6: #0C0C0C;
+    --grey7: #090909;
+    --grey8: #060606;
 
     /* Aero sky blue */
-    --blue1: #9FD0FF;
-    --blue2: #66B3FF;
-    --blue3: #3A8EE6;
-    --blue4: #2468B8;
-    --blue5: #163F73;
-    --blue6: #0F2A4D;
+    --blue1: #E6E6E6;
+    --blue2: #BDBDBD;
+    --blue3: #8A8A8A;
+    --blue4: #555555;
+    --blue5: #1D1D1D;
+    --blue6: #111111;
 
-    --primary: #3A8EE6;
-    --primary_light: #66B3FF;
-    --primary_lighter: #9FD0FF;
-    --primary_dark: #2468B8;
-    --primary_darker: #163F73;
-    --primary_soft: #1C3550;
-    --primary_soft_hover: #234467;
+    --primary: #7A7A7A;
+    --primary_light: #B8B8B8;
+    --primary_lighter: #EDEDED;
+    --primary_dark: #444444;
+    --primary_darker: #181818;
+    --primary_soft: #1A1A1A;
+    --primary_soft_hover: #212121;
 
     /* Aero glass tints, all recolorable in the Theme Editor (Accent) */
-    --primary_edge: #0C2B52;
-    --primary_pressed: #132840;
-    --primary_select_top: #2F5A88;
-    --primary_select_bottom: #1F3E63;
-    --primary_hover1: #7DB0E6;
-    --primary_hover2: #5B8FC8;
-    --primary_hover3: #3F6FA3;
-    --primary_hover4: #2A5486;
-    --primary_hover5: #346499;
+    --primary_edge: #030303;
+    --primary_pressed: #101010;
+    --primary_select_top: #4A4A4A;
+    --primary_select_bottom: #1D1D1D;
+    --primary_hover1: #A8A8A8;
+    --primary_hover2: #7E7E7E;
+    --primary_hover3: #5C5C5C;
+    --primary_hover4: #3E3E3E;
+    --primary_hover5: #4C4C4C;
 
-    --bg_window: #141A22;
-    --bg_base: #1A212B;
-    --bg_preview: #0B0E13;
-    --bg_raised: #222A36;
-    --bg_hover: #283243;
+    --bg_window: #0B0B0B;
+    --bg_base: #0E0E0E;
+    --bg_preview: #060606;
+    --bg_raised: #131313;
+    --bg_hover: #161616;
 
-    --text: #E8EEF6;
+    --text: #EDEDED;
     --text_light: #FFFFFF;
-    --text_muted: #9AA8BA;
-    --text_disabled: #6E7A8A;
+    --text_muted: #A6A6A6;
+    --text_disabled: #575757;
 
-    --border_color: #0B0E13;
-    --border_strong: #3B4658;
-    --sheen: #4E5B70;
+    --border_color: #060606;
+    --border_strong: #1F1F1F;
+    --sheen: #414141;
 
     --highlight_color: var(--primary_light);
 
@@ -80,21 +80,21 @@
     --border_radius_small: 3px;
     --border_radius_large: 5px;
 
-    --input_bg: #0F1319;
-    --input_bg_hover: #121821;
-    --input_bg_focus: #0D1117;
-    --input_border: #343F50;
-    --input_border_hover: #4A7FB8;
+    --input_bg: #090909;
+    --input_bg_hover: #0B0B0B;
+    --input_bg_focus: #070707;
+    --input_border: #1C1C1C;
+    --input_border_hover: #565656;
     --input_border_focus: var(--primary_light);
 
     --list_item_bg_selected: var(--primary_soft);
     --list_item_bg_hover: var(--bg_hover);
 
-    --button_bg: #2E3848;
-    --button_bg_hover: #33557D;
-    --button_bg_down: #183252;
-    --button_bg_disabled: #1E242D;
-    --button_border: #0B0E13;
+    --button_bg: #191919;
+    --button_bg_hover: #242424;
+    --button_bg_down: #151515;
+    --button_bg_disabled: #101010;
+    --button_border: #060606;
     --button_border_hover: var(--primary_light);
     --button_border_focus: var(--primary_light);
 
@@ -102,22 +102,22 @@
     --live_hover: #E04848;
     --live_down: #A81E1E;
 
-    --tab_bg: #222A35;
-    --tab_bg_hover: #2B3E58;
-    --tab_bg_down: #1A212B;
-    --tab_bg_disabled: #1A212B;
-    --tab_border: #0B0E13;
+    --tab_bg: #131313;
+    --tab_bg_hover: #1B1B1B;
+    --tab_bg_down: #0E0E0E;
+    --tab_bg_disabled: #0E0E0E;
+    --tab_border: #060606;
     --tab_border_hover: var(--primary_light);
     --tab_border_focus: var(--primary_light);
-    --tab_border_selected: #0B0E13;
+    --tab_border_selected: #060606;
 
     --scrollbar_size: 12px;
     --settings_scrollbar_size: 14px;
-    --scrollbar_handle: #3A4558;
-    --scrollbar_bg: #11151B;
-    --scrollbar_hover: #3B6797;
+    --scrollbar_handle: #1E1E1E;
+    --scrollbar_bg: #090909;
+    --scrollbar_hover: #464646;
     --scrollbar_down: var(--primary_dark);
-    --scrollbar_border: #0B0E13;
+    --scrollbar_border: #060606;
 
     --separator_hover: var(--primary_light);
 
@@ -128,7 +128,7 @@
     --palette_dark: var(--grey6);
     --palette_highlight: var(--primary);
     --palette_highlightedText: var(--text_light);
-    --palette_button: #2A3343;
+    --palette_button: #161616;
     --palette_link: var(--primary_lighter);
     --palette_linkVisited: var(--primary_lighter);
     --palette_text_inactive: var(--text);
@@ -144,7 +144,7 @@ QWidget {
 /* Smoked glass behind everything */
 QMainWindow,
 QDialog {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1D2530, stop:0.35 #161C24, stop:1 #11151B);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #101010, stop:0.35 #0C0C0C, stop:1 #090909);
 }
 
 QMainWindow::separator {
@@ -172,9 +172,9 @@ QAbstractItemView {
 }
 
 QToolTip {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2E3848, stop:1 #1A212B);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #191919, stop:1 #0E0E0E);
     color: var(--text);
-    border: 1px solid #5A6880;
+    border: 1px solid #4A4A4A;
     border-radius: var(--border_radius_small);
     padding: 4px 8px;
 }
@@ -186,7 +186,7 @@ QToolTip {
 /* ---------- Menu bar ---------- */
 
 QMenuBar {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(58, 70, 88, 235), stop:0.5 rgba(38, 47, 60, 235), stop:0.51 rgba(28, 35, 45, 235), stop:1 rgba(32, 40, 51, 235));
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(31, 31, 31, 235), stop:0.5 rgba(20, 20, 20, 235), stop:0.51 rgba(15, 15, 15, 235), stop:1 rgba(17, 17, 17, 235));
     border-top: 1px solid rgba(255, 255, 255, 22);
     border-bottom: 1px solid var(--border_color);
     padding: 2px 4px;
@@ -216,12 +216,12 @@ QMenuBar::item:pressed {
 
 QMenu,
 QMenu > QMenu {
-    background-color: rgba(20, 26, 36, 190);
+    background-color: rgba(11, 11, 11, 190);
     background-image: url(theme:myobs/aero_menu_gutter.svg);
     background-repeat: repeat-y;
     background-position: left;
     background-origin: border;
-    border: 1px solid #4A5568;
+    border: 1px solid #3C3C3C;
     border-radius: var(--border_radius_small);
     padding: 2px;
 }
@@ -256,7 +256,7 @@ QMenu::item:disabled {
 
 QMenu::separator {
     height: 1px;
-    background: #0B0E13;
+    background: #060606;
     border-bottom: 1px solid rgba(255, 255, 255, 18);
     margin: 3px 4px 3px 34px;
 }
@@ -268,13 +268,13 @@ QMenu::icon {
 /* ---------- Docks: caption-like title bars, smoked glass bodies ---------- */
 
 QDockWidget {
-    color: #F2F6FB;
+    color: #F6F6F6;
 }
 
 QDockWidget::title {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(92, 114, 146, 235), stop:0.48 rgba(54, 70, 94, 235), stop:0.5 rgba(32, 43, 60, 235), stop:1 rgba(44, 60, 84, 235));
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(81, 81, 81, 235), stop:0.48 rgba(30, 30, 30, 235), stop:0.5 rgba(19, 19, 19, 235), stop:1 rgba(26, 26, 26, 235));
     border: 1px solid var(--border_color);
-    border-top: 1px solid #7A8CA8;
+    border-top: 1px solid #8A8A8A;
     border-top-left-radius: var(--border_radius);
     border-top-right-radius: var(--border_radius);
     padding: 5px 8px;
@@ -297,7 +297,7 @@ QDockWidget::float-button:hover {
 }
 
 OBSDock > QWidget {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #212A36, stop:1 #171D26);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #131313, stop:1 #0C0C0C);
     border: 1px solid var(--border_color);
     border-top: none;
     border-bottom-left-radius: var(--border_radius);
@@ -313,7 +313,7 @@ OBSDock QToolBar {
 
 QGroupBox {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(255, 255, 255, 10), stop:1 rgba(255, 255, 255, 3));
-    border: 1px solid #2C3644;
+    border: 1px solid #181818;
     border-radius: var(--border_radius);
 }
 
@@ -376,11 +376,11 @@ QTreeWidget {
 }
 
 QHeaderView::section {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #344052, stop:0.5 #283140, stop:0.51 #1F2732, stop:1 #252E3B);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1C1C1C, stop:0.5 #161616, stop:0.51 #111111, stop:1 #141414);
     color: var(--text);
     border: none;
-    border-right: 1px solid #0B0E13;
-    border-bottom: 1px solid #0B0E13;
+    border-right: 1px solid #060606;
+    border-bottom: 1px solid #060606;
     padding: 4px 6px;
 }
 
@@ -389,14 +389,14 @@ QHeaderView::section:hover {
 }
 
 QTableView {
-    gridline-color: #2C3542;
+    gridline-color: #171717;
     border: 1px solid var(--border_color);
     border-radius: var(--border_radius);
 }
 
 /* Scene grid mode */
 .list-grid SceneTree::item {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3A4558, stop:0.5 #2E3848, stop:0.51 #232B38, stop:1 #2A3442);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1E1E1E, stop:0.5 #191919, stop:0.51 #131313, stop:1 #171717);
     border: 1px solid var(--border_color);
 }
 
@@ -416,32 +416,32 @@ QTableView {
 /* ---------- Scrollbars: glossy thumbs ---------- */
 
 QScrollBar {
-    background: #11151B;
+    background: #090909;
     border: none;
     border-radius: 0px;
 }
 
 QScrollBar:vertical {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0D1117, stop:1 #171D26);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #070707, stop:1 #0C0C0C);
 }
 
 QScrollBar:horizontal {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0D1117, stop:1 #171D26);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #070707, stop:1 #0C0C0C);
 }
 
 QScrollBar::handle {
-    border: 1px solid #0B0E13;
+    border: 1px solid #060606;
     border-radius: 3px;
     margin: 1px;
 }
 
 QScrollBar::handle:vertical {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #5E6B80, stop:0.45 #4A5568, stop:0.5 #39445A, stop:1 #434F64);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4C4C4C, stop:0.45 #3C3C3C, stop:0.5 #1E1E1E, stop:1 #232323);
     min-height: 24px;
 }
 
 QScrollBar::handle:horizontal {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #5E6B80, stop:0.45 #4A5568, stop:0.5 #39445A, stop:1 #434F64);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #4C4C4C, stop:0.45 #3C3C3C, stop:0.5 #1E1E1E, stop:1 #232323);
     min-width: 24px;
 }
 
@@ -481,10 +481,10 @@ OBSBasicSettings QScrollBar:vertical {
 /* ---------- Buttons: glossy two-tone pills ---------- */
 
 QPushButton {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #6C7A92, stop:0.06 #56637A, stop:0.49 #414D62, stop:0.5 #2A3343, stop:1 #343F52);
-    border: 1px solid #0B0E13;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #575757, stop:0.06 #474747, stop:0.49 #222222, stop:0.5 #161616, stop:1 #1C1C1C);
+    border: 1px solid #060606;
     border-radius: var(--border_radius);
-    color: #EEF3FA;
+    color: #F2F2F2;
 }
 
 QPushButton:hover {
@@ -533,8 +533,8 @@ QPushButton:default:pressed {
 }
 
 QPushButton:disabled {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #262E3A, stop:1 #1E242D);
-    border-color: #151A21;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #141414, stop:1 #101010);
+    border-color: #0B0B0B;
     color: var(--text_disabled);
 }
 
@@ -600,9 +600,9 @@ QPushButton[toolButton="true"]:hover,
 
 /* Source context bar under the preview */
 #contextContainer {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #232C38, stop:1 #1A212B);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #131313, stop:1 #0E0E0E);
     border: 1px solid var(--border_color);
-    border-top: 1px solid #3B4658;
+    border-top: 1px solid #1F1F1F;
     border-radius: var(--border_radius);
 }
 
@@ -694,7 +694,7 @@ QPushButton[toolButton="true"]:hover,
 /* ---------- Tabs: Win7 property sheet ---------- */
 
 QTabWidget::pane {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #222B37, stop:1 #1A212B);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #131313, stop:1 #0E0E0E);
     border: 1px solid var(--border_color);
     border-radius: var(--border_radius_small);
     top: -1px;
@@ -703,7 +703,7 @@ QTabWidget::pane {
 QTabBar::tab,
 QTabBar::tab:top,
 QTabBar::tab:bottom {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3A4558, stop:0.5 #2C3646, stop:0.51 #232B38, stop:1 #252E3B);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1E1E1E, stop:0.5 #181818, stop:0.51 #131313, stop:1 #141414);
     color: var(--text_muted);
     border: 1px solid var(--border_color);
     border-bottom: none;
@@ -728,7 +728,7 @@ QTabBar::tab:focus {
 
 QTabBar::tab:selected,
 QTabBar::tab:selected:hover {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #48566C, stop:0.15 #303B4C, stop:1 #222B37);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3D3D3D, stop:0.15 #1A1A1A, stop:1 #131313);
     color: var(--text_light);
     border: 1px solid var(--border_color);
     border-top: 1px solid var(--primary_light);
@@ -746,10 +746,10 @@ QTabBar QToolButton {
 /* Non-editable combo boxes are glossy buttons, like Win7 */
 QComboBox,
 QDateTimeEdit {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #4A5669, stop:0.49 #3A4558, stop:0.5 #2A3343, stop:1 #323D4F);
-    border: 1px solid #0B0E13;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3D3D3D, stop:0.49 #1E1E1E, stop:0.5 #161616, stop:1 #1B1B1B);
+    border: 1px solid #060606;
     border-radius: var(--border_radius);
-    color: #EEF3FA;
+    color: #F2F2F2;
 }
 
 QComboBox:hover,
@@ -779,8 +779,8 @@ QComboBox:editable:focus {
 }
 
 QComboBox:disabled {
-    background: #1E242D;
-    border-color: #151A21;
+    background: #101010;
+    border-color: #0B0B0B;
     color: var(--text_disabled);
 }
 
@@ -795,8 +795,8 @@ QDateTimeEdit::drop-down {
 }
 
 QComboBox QAbstractItemView {
-    background-color: #181E28;
-    border: 1px solid #4A5568;
+    background-color: #0D0D0D;
+    border: 1px solid #3C3C3C;
     padding: 2px;
 }
 
@@ -817,7 +817,7 @@ QTextEdit,
 QPlainTextEdit {
     background-color: var(--input_bg);
     border: 1px solid var(--input_border);
-    border-top-color: #232B37;
+    border-top-color: #131313;
 }
 
 QLineEdit:hover,
@@ -838,7 +838,7 @@ QLineEdit:read-only,
 QLineEdit:read-only:hover,
 QLineEdit:read-only:focus {
     background-color: transparent;
-    border-color: #2C3542;
+    border-color: #171717;
 }
 
 QTextEdit:!editable,
@@ -852,7 +852,7 @@ QSpinBox,
 QDoubleSpinBox {
     background-color: var(--input_bg);
     border: 1px solid var(--input_border);
-    border-top-color: #232B37;
+    border-top-color: #131313;
 }
 
 QSpinBox:hover,
@@ -871,13 +871,13 @@ QSpinBox::up-button,
 QDoubleSpinBox::up-button,
 QSpinBox::down-button,
 QDoubleSpinBox::down-button {
-    border-left: 1px solid #0B0E13;
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #4A5669, stop:0.49 #3A4558, stop:0.5 #2A3343, stop:1 #323D4F);
+    border-left: 1px solid #060606;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3D3D3D, stop:0.49 #1E1E1E, stop:0.5 #161616, stop:1 #1B1B1B);
 }
 
 QSpinBox::down-button,
 QDoubleSpinBox::down-button {
-    border-top: 1px solid #0B0E13;
+    border-top: 1px solid #060606;
 }
 
 QSpinBox::up-button:hover,
@@ -902,7 +902,7 @@ QDoubleSpinBox::up-button:disabled,
 QDoubleSpinBox::up-button:off,
 QDoubleSpinBox::down-button:disabled,
 QDoubleSpinBox::down-button:off {
-    background: #1E242D;
+    background: #101010;
 }
 
 /* ---------- Checkboxes and radio buttons ---------- */
@@ -948,9 +948,9 @@ QTableView::indicator:unchecked:disabled {
 QRadioButton::indicator {
     width: 12px;
     height: 12px;
-    border: 1px solid #0B0E13;
+    border: 1px solid #060606;
     border-radius: 7px;
-    background: qradialgradient(cx:0.5, cy:0.5, radius:0.6, fx:0.4, fy:0.3, stop:0 #4A5669, stop:1 #1E2530);
+    background: qradialgradient(cx:0.5, cy:0.5, radius:0.6, fx:0.4, fy:0.3, stop:0 #3D3D3D, stop:1 #101010);
 }
 
 QRadioButton::indicator:hover,
@@ -962,13 +962,13 @@ QRadioButton::indicator:focus {
 QRadioButton::indicator:checked {
     width: 12px;
     height: 12px;
-    border: 1px solid #0B0E13;
-    background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.42, fy:0.38, stop:0 #D8EEFF, stop:0.3 var(--primary_light), stop:0.62 var(--primary_dark), stop:0.64 #2A3343, stop:1 #3A4558);
+    border: 1px solid #060606;
+    background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.42, fy:0.38, stop:0 #EBEBEB, stop:0.3 var(--primary_light), stop:0.62 var(--primary_dark), stop:0.64 #161616, stop:1 #1E1E1E);
 }
 
 QRadioButton::indicator:disabled {
-    border-color: #151A21;
-    background: #1E242D;
+    border-color: #0B0B0B;
+    background: #101010;
 }
 
 .checkbox-icon:hover,
@@ -980,13 +980,13 @@ QRadioButton::indicator:disabled {
 /* ---------- Sliders: Win7 glossy thumb ---------- */
 
 QSlider::groove {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #07090D, stop:1 #2A3342);
-    border: 1px solid #0B0E13;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #040404, stop:1 #161616);
+    border: 1px solid #060606;
     border-radius: 2px;
 }
 
 QSlider::groove:vertical {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #07090D, stop:1 #2A3342);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #040404, stop:1 #161616);
 }
 
 QSlider::groove:horizontal {
@@ -1010,8 +1010,8 @@ QSlider::add-page:vertical {
 }
 
 QSlider::handle {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F4F8FC, stop:0.49 #D3DDE9, stop:0.5 #AEBDD0, stop:1 #C7D3E2);
-    border: 1px solid #1C2733;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F7F7F7, stop:0.49 #DCDCDC, stop:0.5 #BBBBBB, stop:1 #D2D2D2);
+    border: 1px solid #111111;
     border-radius: 3px;
 }
 
@@ -1028,7 +1028,7 @@ QSlider::handle:vertical {
 }
 
 QSlider::handle:hover {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #EAF6FF, stop:0.49 #BFE0FF, stop:0.5 var(--primary_lighter), stop:1 #A9D5FF);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F4F4F4, stop:0.49 #DBDBDB, stop:0.5 var(--primary_lighter), stop:1 #CFCFCF);
     border-color: var(--primary_dark);
 }
 
@@ -1038,8 +1038,8 @@ QSlider::handle:pressed {
 }
 
 QSlider::handle:disabled {
-    background: #4A5568;
-    border-color: #151A21;
+    background: #3C3C3C;
+    border-color: #0B0B0B;
 }
 
 .slider-tbar::sub-page:horizontal {
@@ -1047,20 +1047,20 @@ QSlider::handle:disabled {
 }
 
 .slider-tbar::handle:horizontal {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F4F8FC, stop:0.49 #D3DDE9, stop:0.5 #AEBDD0, stop:1 #C7D3E2);
-    border: 1px solid #1C2733;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F7F7F7, stop:0.49 #DCDCDC, stop:0.5 #BBBBBB, stop:1 #D2D2D2);
+    border: 1px solid #111111;
     border-radius: 3px;
 }
 
 .slider-tbar::handle:horizontal:hover {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #EAF6FF, stop:0.49 #BFE0FF, stop:0.5 var(--primary_lighter), stop:1 #A9D5FF);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F4F4F4, stop:0.49 #DBDBDB, stop:0.5 var(--primary_lighter), stop:1 #CFCFCF);
 }
 
 /* ---------- Progress bars: Win7 glossy green ---------- */
 
 QProgressBar {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #07090D, stop:1 #1E2530);
-    border: 1px solid #0B0E13;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #040404, stop:1 #101010);
+    border: 1px solid #060606;
     border-radius: var(--border_radius_small);
     color: var(--text_light);
 }
@@ -1080,20 +1080,20 @@ VolumeMeter {
 
 VolumeMeter {
     color: var(--grey1);
-    qproperty-backgroundNominalColor: #10301C;
-    qproperty-backgroundWarningColor: #33290A;
-    qproperty-backgroundErrorColor: #3D1416;
+    qproperty-backgroundNominalColor: #121212;
+    qproperty-backgroundWarningColor: #131313;
+    qproperty-backgroundErrorColor: #0D0D0D;
     qproperty-foregroundNominalColor: #3CD45E;
     qproperty-foregroundWarningColor: #F2C230;
     qproperty-foregroundErrorColor: #F25050;
     qproperty-majorTickColor: var(--text_muted);
     qproperty-minorTickColor: var(--grey1);
-    qproperty-backgroundNominalColorDisabled: #1C222B;
-    qproperty-backgroundWarningColorDisabled: #232A35;
-    qproperty-backgroundErrorColorDisabled: #2C3542;
-    qproperty-foregroundNominalColorDisabled: #6E7A8A;
-    qproperty-foregroundWarningColorDisabled: #7E8A9A;
-    qproperty-foregroundErrorColorDisabled: #8E9AAA;
+    qproperty-backgroundNominalColorDisabled: #0F0F0F;
+    qproperty-backgroundWarningColorDisabled: #131313;
+    qproperty-backgroundErrorColorDisabled: #171717;
+    qproperty-foregroundNominalColorDisabled: #575757;
+    qproperty-foregroundWarningColorDisabled: #898989;
+    qproperty-foregroundErrorColorDisabled: #999999;
 }
 
 VolumeName:hover {
@@ -1119,8 +1119,8 @@ VolumeName:focus {
 
 OBSBasicStatusBar,
 QStatusBar {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2A3443, stop:0.5 #1F2732, stop:0.51 #171D26, stop:1 #1B222C);
-    border-top: 1px solid #3B4658;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #171717, stop:0.5 #111111, stop:0.51 #0C0C0C, stop:1 #0F0F0F);
+    border-top: 1px solid #1F1F1F;
 }
 
 OBSBasicStatusBar QLabel {
@@ -1128,7 +1128,7 @@ OBSBasicStatusBar QLabel {
 }
 
 StatusBarWidget > QFrame {
-    border: 0px solid #0B0E13;
+    border: 0px solid #060606;
     border-left-width: 1px;
 }
 
@@ -1155,7 +1155,7 @@ OBSBasicSettings #PropertiesContainer {
 }
 
 OBSBasicSettings #listWidget {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #1A2534, stop:1 #141B25);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #101010, stop:1 #0C0C0C);
     border: 1px solid var(--border_color);
     border-radius: var(--border_radius);
 }
@@ -1168,7 +1168,7 @@ OBSBasicSettings #listWidget::item {
 /* ---------- Toggles, rows, misc widgets ---------- */
 
 idian--Row {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #212A36, stop:1 #1A212B);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #131313, stop:1 #0E0E0E);
     border: 1px solid var(--border_color);
 }
 
@@ -1185,7 +1185,7 @@ idian--ToggleSwitch {
 }
 
 SourceSelectButton {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2E3848, stop:1 #1F2732);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #191919, stop:1 #111111);
     border: 1px solid var(--border_color);
 }
 
@@ -1208,5 +1208,5 @@ AlignmentSelector::indicator:checked {
 }
 
 QCalendarWidget QWidget#qt_calendar_navigationbar {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3A4558, stop:1 #232B38);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1E1E1E, stop:1 #131313);
 }
