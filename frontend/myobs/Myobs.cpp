@@ -124,6 +124,7 @@ void OpenSettingsPage(OBSBasic *main, const char *pageKey)
 using namespace myobs;
 
 void MyobsUiTest(OBSBasic *main);
+void MyobsControlInit(OBSBasic *main);
 
 static void InsertAfter(QMenu *menu, QAction *anchor, QAction *action)
 {
@@ -165,6 +166,7 @@ void MyobsInit(OBSBasic *main)
 	InitSettingsSearch(main);
 	InitTemplates(main);
 	InitChapters(main);
+	MyobsControlInit(main); /* MyobsControl.cpp: Downstream Keyer, Scene Notes, Auto Scene Switcher */
 	MyobsUiTest(main);
 }
 

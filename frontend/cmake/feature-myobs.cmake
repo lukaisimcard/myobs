@@ -4,14 +4,20 @@ target_sources(
     myobs/Myobs.cpp
     myobs/Myobs.hpp
     myobs/MyobsAudioReconnect.cpp
+    myobs/MyobsAutoSwitcher.cpp
     myobs/MyobsBackup.cpp
     myobs/MyobsChapters.cpp
+    myobs/MyobsCollectionData.cpp
     myobs/MyobsCommandPalette.cpp
+    myobs/MyobsControl.cpp
+    myobs/MyobsControl.hpp
+    myobs/MyobsDownstreamKeyer.cpp
     myobs/MyobsEncoders.cpp
     myobs/MyobsHealthDock.cpp
     myobs/MyobsLayouts.cpp
     myobs/MyobsMasterMeter.cpp
     myobs/MyobsQuickStart.cpp
+    myobs/MyobsSceneNotes.cpp
     myobs/MyobsSettingsSearch.cpp
     myobs/MyobsTemplates.cpp
 )
