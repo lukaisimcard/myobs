@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.28...3.30)
+
+add_library(myobs-filters MODULE)
+add_library(OBS::myobs-filters ALIAS myobs-filters)
+
+target_sources(myobs-filters PRIVATE myobs-filters.c upscale-filter.c)
+
+target_link_libraries(myobs-filters PRIVATE OBS::libobs $<$<PLATFORM_ID:Windows>:OBS::w32-pthreads>)
+
+if(OS_WINDOWS)
+  configure_file(cmake/windows/obs-module.rc.in myobs-filters.rc)
+  target_sources(myobs-filters PRIVATE myobs-filters.rc)
+endif()
+
+set_target_properties_obs(myobs-filters PROPERTIES FOLDER plugins PREFIX "")

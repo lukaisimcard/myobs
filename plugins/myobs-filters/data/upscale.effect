@@ -1,0 +1,238 @@
+/*
+ * myobs upscale shaders
+ *
+ * Pass 1 (Nearest / Bilinear / Bicubic / Lanczos) resamples the source to the
+ * output size. Bicubic and Lanczos can clamp to the nearest 2x2 input texels
+ * (anti-ringing) so edges do not get halos.
+ *
+ * Pass 2 (Sharpen) is a contrast adaptive sharpen in the style of AMD
+ * FidelityFX CAS: it sharpens flat detail more than strong edges, which
+ * keeps upscaled text and faces crisp without oversharpening.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+uniform float2 base_dimension;
+uniform float2 base_dimension_i;
+uniform float anti_ring;
+
+uniform float2 out_texel;
+uniform float sharpness;
+
+sampler_state point_sampler {
+	Filter   = Point;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+sampler_state linear_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+/* Input texel at integer pixel position p */
+float4 texel_at(float2 p)
+{
+	return image.Sample(point_sampler, (p + 0.5) * base_dimension_i);
+}
+
+float4 clamp_ringing(float4 c, float2 ip)
+{
+	float4 a = texel_at(ip);
+	float4 b = texel_at(ip + float2(1.0, 0.0));
+	float4 d = texel_at(ip + float2(0.0, 1.0));
+	float4 e = texel_at(ip + float2(1.0, 1.0));
+	float4 mn = min(min(a, b), min(d, e));
+	float4 mx = max(max(a, b), max(d, e));
+	return lerp(c, clamp(c, mn, mx), anti_ring);
+}
+
+/* ---------------------------------------------------------------- */
+
+float4 PSNearest(VertData v_in) : TARGET
+{
+	return image.Sample(point_sampler, v_in.uv);
+}
+
+float4 PSBilinear(VertData v_in) : TARGET
+{
+	return image.Sample(linear_sampler, v_in.uv);
+}
+
+/* ---------------------------------------------------------------- */
+/* Catmull-Rom bicubic                                              */
+
+float4 cubic_weights(float t)
+{
+	float t2 = t * t;
+	float t3 = t2 * t;
+	return float4(-0.5 * t3 + t2 - 0.5 * t,
+		      1.5 * t3 - 2.5 * t2 + 1.0,
+		      -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+		      0.5 * t3 - 0.5 * t2);
+}
+
+float4 cubic_row(float2 ip, float y, float4 wx)
+{
+	return texel_at(ip + float2(-1.0, y)) * wx.x +
+	       texel_at(ip + float2( 0.0, y)) * wx.y +
+	       texel_at(ip + float2( 1.0, y)) * wx.z +
+	       texel_at(ip + float2( 2.0, y)) * wx.w;
+}
+
+float4 PSBicubic(VertData v_in) : TARGET
+{
+	float2 pos = v_in.uv * base_dimension - 0.5;
+	float2 ip = floor(pos);
+	float2 f = pos - ip;
+
+	float4 wx = cubic_weights(f.x);
+	float4 wy = cubic_weights(f.y);
+
+	float4 c = cubic_row(ip, -1.0, wx) * wy.x +
+		   cubic_row(ip,  0.0, wx) * wy.y +
+		   cubic_row(ip,  1.0, wx) * wy.z +
+		   cubic_row(ip,  2.0, wx) * wy.w;
+
+	return clamp_ringing(c, ip);
+}
+
+/* ---------------------------------------------------------------- */
+/* Lanczos-3                                                        */
+
+float lanczos(float x)
+{
+	float ax = abs(x);
+	if (ax < 0.00001)
+		return 1.0;
+	if (ax >= 3.0)
+		return 0.0;
+	float xp = x * 3.141592654;
+	return 3.0 * sin(xp) * sin(xp / 3.0) / (xp * xp);
+}
+
+void lanczos_weights(float f, out float3 w012, out float3 w345)
+{
+	w012 = float3(lanczos(f + 2.0), lanczos(f + 1.0), lanczos(f));
+	w345 = float3(lanczos(f - 1.0), lanczos(f - 2.0), lanczos(f - 3.0));
+	float s = 1.0 / (w012.x + w012.y + w012.z + w345.x + w345.y + w345.z);
+	w012 *= s;
+	w345 *= s;
+}
+
+float4 lanczos_row(float2 ip, float y, float3 w012, float3 w345)
+{
+	return texel_at(ip + float2(-2.0, y)) * w012.x +
+	       texel_at(ip + float2(-1.0, y)) * w012.y +
+	       texel_at(ip + float2( 0.0, y)) * w012.z +
+	       texel_at(ip + float2( 1.0, y)) * w345.x +
+	       texel_at(ip + float2( 2.0, y)) * w345.y +
+	       texel_at(ip + float2( 3.0, y)) * w345.z;
+}
+
+float4 PSLanczos(VertData v_in) : TARGET
+{
+	float2 pos = v_in.uv * base_dimension - 0.5;
+	float2 ip = floor(pos);
+	float2 f = pos - ip;
+
+	float3 wx012, wx345, wy012, wy345;
+	lanczos_weights(f.x, wx012, wx345);
+	lanczos_weights(f.y, wy012, wy345);
+
+	float4 c = lanczos_row(ip, -2.0, wx012, wx345) * wy012.x +
+		   lanczos_row(ip, -1.0, wx012, wx345) * wy012.y +
+		   lanczos_row(ip,  0.0, wx012, wx345) * wy012.z +
+		   lanczos_row(ip,  1.0, wx012, wx345) * wy345.x +
+		   lanczos_row(ip,  2.0, wx012, wx345) * wy345.y +
+		   lanczos_row(ip,  3.0, wx012, wx345) * wy345.z;
+
+	return clamp_ringing(c, ip);
+}
+
+/* ---------------------------------------------------------------- */
+/* Contrast adaptive sharpen                                        */
+
+float4 PSSharpen(VertData v_in) : TARGET
+{
+	float2 t = out_texel;
+	float4 e4 = image.Sample(point_sampler, v_in.uv);
+	float3 e = e4.rgb;
+	float3 b = image.Sample(point_sampler, v_in.uv + float2(0.0, -t.y)).rgb;
+	float3 d = image.Sample(point_sampler, v_in.uv + float2(-t.x, 0.0)).rgb;
+	float3 f = image.Sample(point_sampler, v_in.uv + float2(t.x, 0.0)).rgb;
+	float3 h = image.Sample(point_sampler, v_in.uv + float2(0.0, t.y)).rgb;
+
+	float3 mn = min(min(min(b, d), min(f, h)), e);
+	float3 mx = max(max(max(b, d), max(f, h)), e);
+
+	float3 amp = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, float3(0.0001, 0.0001, 0.0001))));
+	float peak = -1.0 / lerp(8.0, 5.0, saturate(sharpness));
+	float3 w = amp * peak;
+
+	float3 c = (b * w + d * w + f * w + h * w + e) / (1.0 + 4.0 * w);
+	c = min(saturate(c), float3(e4.a, e4.a, e4.a));
+	return float4(c, e4.a);
+}
+
+/* ---------------------------------------------------------------- */
+
+technique Nearest
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSNearest(v_in);
+	}
+}
+
+technique Bilinear
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBilinear(v_in);
+	}
+}
+
+technique Bicubic
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBicubic(v_in);
+	}
+}
+
+technique Lanczos
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSLanczos(v_in);
+	}
+}
+
+technique Sharpen
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSSharpen(v_in);
+	}
+}
