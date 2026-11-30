@@ -262,14 +262,23 @@ public:
 
 	void UpdateState()
 	{
+		/* polled every 250 ms: nothing to do while the dock is hidden, and setStyleSheet
+		 * re-polishes the label, so only touch it when the state changes */
+		if (!isVisible())
+			return;
 		bool shown = false;
-		if (!Call("get_state", &shown)) {
+		const int st = Call("get_state", &shown) ? (shown ? 1 : 0) : -1;
+		if (st == lastState)
+			return;
+		lastState = st;
+		if (st < 0) {
 			state->clear();
 			return;
 		}
 		state->setText(shown ? T("Myobs.Lt.OnScreen") : T("Myobs.Lt.Hidden"));
 		state->setStyleSheet(shown ? "color: #e05050; font-weight: bold;" : "color: gray;");
 	}
+	int lastState = -2;
 
 	void NewLowerThird()
 	{

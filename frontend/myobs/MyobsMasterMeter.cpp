@@ -87,6 +87,9 @@ public:
 		return p;
 	}
 
+	/* number of 100 ms sub-blocks so far: the loudness values only change when it does */
+	uint64_t Blocks() const { return blocks; }
+
 private:
 	struct Biquad {
 		double b0, b1, b2, a1, a2;
@@ -118,6 +121,7 @@ private:
 	int subCount = 0;
 	array<Bin, Bins> hist{};
 	array<float, 2> peak{0, 0};
+	uint64_t blocks = 0;
 
 	static double square(double v) { return v * v; }
 	static double ToLufs(double power) { return power > 0 ? -0.691 + 10.0 * log10(power) : -INFINITY; }
@@ -131,6 +135,7 @@ private:
 		subFilled = min(subFilled + 1, (int)sub.size());
 		subSum = 0;
 		subCount = 0;
+		blocks++;
 
 		/* gating block: 400 ms with 75% overlap, ie. every 100 ms */
 		if (subFilled >= 4) {
@@ -166,6 +171,8 @@ public:
 
 	void SetLevels(const array<float, 2> &peakDb, const array<float, 2> &holdDb)
 	{
+		if (peakDb == peak && holdDb == hold)
+			return; /* silence or a steady level: nothing to repaint */
 		peak = peakDb;
 		hold = holdDb;
 		update();
@@ -300,6 +307,8 @@ private:
 	array<float, 2> shown{-INFINITY, -INFINITY}, hold{-INFINITY, -INFINITY};
 	array<int, 2> holdTicks{0, 0};
 	QString lastSummary;
+	uint64_t lastBlocks = UINT64_MAX;
+	bool summaryWanted = !qEnvironmentVariableIsEmpty("MYOBS_UITEST");
 
 	static void OnAudio(void *param, size_t, struct audio_data *data)
 	{
@@ -370,13 +379,21 @@ private:
 	void Tick()
 	{
 		array<float, 2> peak;
-		double m, s, i;
+		double m = 0, s = 0, i = 0;
+		/* M / S / I only change every 100 ms sub-block: skip the 1000 bin integrated scan and the
+		 * rich text relayout in between, and while the mixer is hidden */
+		const bool visible = isVisible();
+		bool loudness = false;
 		{
 			lock_guard<mutex> l(lock);
 			peak = meter.TakePeak();
-			m = meter.Momentary();
-			s = meter.ShortTerm();
-			i = meter.Integrated();
+			if (meter.Blocks() != lastBlocks && (visible || summaryWanted)) {
+				lastBlocks = meter.Blocks();
+				loudness = true;
+				m = meter.Momentary();
+				s = meter.ShortTerm();
+				i = meter.Integrated();
+			}
 		}
 		for (int c = 0; c < 2; c++) {
 			float db = peak[c] > 0 ? 20.0f * log10f(peak[c]) : -INFINITY;
@@ -388,6 +405,8 @@ private:
 			}
 		}
 		bar->SetLevels(shown, hold);
+		if (!loudness)
+			return;
 
 		QString hint, color = "#9aa0a6";
 		if (isfinite(i) && i > -70.0) {
@@ -402,13 +421,15 @@ private:
 				color = "#4cc85a";
 			}
 		}
-		lufs->setText(QString("M %1&nbsp; S %2&nbsp; <b>I %3</b> LUFS%4")
-				      .arg(Fmt(m), 5, QChar(0xA0))
-				      .arg(Fmt(s), 5, QChar(0xA0))
-				      .arg(Fmt(i), 5, QChar(0xA0))
-				      .arg(hint.isEmpty() ? QString()
-							  : QString("&nbsp; <span style='color:%1'>%2</span>")
-								    .arg(color, hint.toHtmlEscaped())));
+		const QString text = QString("M %1&nbsp; S %2&nbsp; <b>I %3</b> LUFS%4")
+					     .arg(Fmt(m), 5, QChar(0xA0))
+					     .arg(Fmt(s), 5, QChar(0xA0))
+					     .arg(Fmt(i), 5, QChar(0xA0))
+					     .arg(hint.isEmpty() ? QString()
+								 : QString("&nbsp; <span style='color:%1'>%2</span>")
+									   .arg(color, hint.toHtmlEscaped()));
+		if (text != lufs->text())
+			lufs->setText(text);
 		lastSummary = QString("peak %1/%2 dBFS, M %3, S %4, I %5 LUFS")
 				      .arg(Fmt(hold[0]), Fmt(hold[1]), Fmt(m), Fmt(s), Fmt(i));
 	}

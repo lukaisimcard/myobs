@@ -80,8 +80,17 @@ public:
 		for (int i = 0; i < 8; i++)
 			cells[i] = Cell(g, i);
 		timer.setInterval(1000);
-		connect(&timer, &QTimer::timeout, this, [this]() { Update(); });
+		connect(&timer, &QTimer::timeout, this, [this]() {
+			if (isVisible()) /* the Health dock is often closed: no rich text work then */
+				Update();
+		});
 		timer.start();
+		Update();
+	}
+
+	void showEvent(QShowEvent *e) override
+	{
+		QFrame::showEvent(e);
 		Update();
 	}
 

@@ -57,12 +57,19 @@ public:
 		const char *color = level == Level::Ok ? "#3fb950" : level == Level::Warn ? "#d29922"
 							   : level == Level::Bad  ? "#f85149"
 										  : "#8b949e";
-		dot->setStyleSheet(QString("color: %1; font-size: 14px;").arg(color));
-		text->setText(msg);
+		/* refreshed every 2 s: restyle / relayout only what changed */
+		if ((int)level != shownLevel) {
+			shownLevel = (int)level;
+			dot->setStyleSheet(QString("color: %1; font-size: 14px;").arg(color));
+		}
+		if (text->text() != msg)
+			text->setText(msg);
 		fixAction = std::move(action);
 		fix->setVisible(!fixText.isEmpty() && bool(fixAction));
-		fix->setText(fixText);
+		if (fix->text() != fixText)
+			fix->setText(fixText);
 	}
+	int shownLevel = -1;
 };
 
 class HealthWidget : public QFrame {
@@ -99,9 +106,18 @@ public:
 		layout->addStretch();
 
 		timer.setInterval(2000);
-		QObject::connect(&timer, &QTimer::timeout, this, [this]() { Update(); });
+		QObject::connect(&timer, &QTimer::timeout, this, [this]() {
+			if (isVisible()) /* closed dock: nothing to show, catch up in showEvent */
+				Update();
+		});
 		timer.start();
 		QTimer::singleShot(0, this, [this]() { Update(); });
+	}
+
+	void showEvent(QShowEvent *e) override
+	{
+		QFrame::showEvent(e);
+		Update();
 	}
 
 	~HealthWidget()
