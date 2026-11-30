@@ -28,6 +28,8 @@ extern struct obs_source_info myobs_move_value_filter;
 extern struct obs_source_info myobs_scale_sound_filter;
 extern struct obs_source_info myobs_mouse_zoom_filter;
 extern struct obs_source_info myobs_sgs_filter;
+extern struct obs_source_info myobs_scene_transition;
+extern struct obs_source_info myobs_timewarp_filter;
 
 bool obs_module_load(void)
 {
@@ -51,5 +53,7 @@ bool obs_module_load(void)
 	obs_register_source(&myobs_scale_sound_filter);
 	obs_register_source(&myobs_mouse_zoom_filter);
 	obs_register_source(&myobs_sgs_filter);
+	obs_register_source(&myobs_scene_transition);
+	obs_register_source(&myobs_timewarp_filter);
 	return true;
 }

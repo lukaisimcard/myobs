@@ -23,6 +23,8 @@ target_sources(
     move-filters.c
     zoom-filters.c
     sgs-filter.c
+    scene-transition.c
+    timewarp-filter.c
     audio-visualizer.c
 )
 
