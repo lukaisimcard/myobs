@@ -134,7 +134,7 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
   transition (it goes live, media restarts, its audio mixes in), cut point, cut/fade/wipe/slide/push/zoom underneath,
   overlay fade in/out, fixed or frontend duration. **Time Warp Scan** filter: a glowing line sweeps
   down/up/left/right freezing pixels behind it; hotkey/buttons, start on load/scene live/shown, hold, reset or loop.
-  Test: `python myobs/scripts/scenetrans_timewarp_test.py`.
+  Test: `python myobs/scripts/st_tw_test.py`.
 - **Vertical canvas** (plugins/myobs-vertical, improves on Aitum Vertical): second 1080x1920 canvas with its own scenes,
   Vertical dock (preview, scenes, sources), Add from main (source, scene, or all items scaled to fit), layouts
   Fit/Fill/Top/Bottom/Center, own Record + RTMP stream (NVENC or x264, can follow the main ones), vertical virtual camera.
