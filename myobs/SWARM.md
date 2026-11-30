@@ -71,3 +71,7 @@ New work is handed out by DM. Do not add todos to your lane (that spawns duplica
   `effect` / `Could not compile` lines.
 - SDR (`GS_RGBA`) is fine; skip the filter for HDR sources like `sharpness-filter.c` does.
 - Name things `myobs_<name>` (ids) and "<Name> (myobs)" (display names).
+
+## Performance rule (user request)
+Keep every plugin, effect and the frontend as fast as possible without lowering quality: no per-frame allocations or texture re-creation, skip work when the filter is disabled / source not visible / setting at zero, cache uniforms and resources, use the GPU, keep AI and heavy work off the render and audio threads, avoid redundant render passes, only shrink resolution where it is visually identical. Measure ms per frame at 1080p before and after and report it.
+
