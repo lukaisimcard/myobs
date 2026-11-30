@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.28...3.30)
 
-# myobs-ai: AI Background (segmentation / matting) and AI Low-light Enhance filters.
+# myobs-ai: AI Background (segmentation / matting), AI Low-light Enhance, AI Face Framing, AI Upscale (video) and
+# AI Noise Removal (audio) filters.
 # Inference runs on ONNX Runtime with the DirectML execution provider (any DirectX 12 GPU: NVIDIA, AMD, Intel,
 # Qualcomm), with a CPU fallback. ONNX Runtime, DirectML and the models are downloaded at configure time from
 # pinned URLs and checked against SHA256 hashes (nothing binary is committed). See LICENSES/README.txt.
@@ -86,11 +87,30 @@ set(
 )
 
 set(MYOBS_AI_MODEL_FILES)
+# Models from other pinned sources: name|url|sha256
+set(
+  _ai_models_ext
+  # Ultra-Light-Fast-Generic-Face-Detector-1MB, RFB-320 (MIT), ONNX model zoo
+  "ultraface-rfb-320.onnx|https://github.com/onnx/models/raw/4c46cd00fbdb7cd30b6c1c17ab54f2e1f4f7b177/validated/vision/body_analysis/ultraface/models/version-RFB-320.onnx|34cd7e60aeff28744c657de7a3dc64e872d506741de66987f3426f2b79f88017"
+  # Real-ESRGAN realesr-general-x4v3 (BSD-3-Clause), ONNX export of the official v0.2.5.0 weights
+  "realesr-general-x4v3.onnx|https://huggingface.co/SteveShines-0123/realesr-general-x4v3-onnx/resolve/dc03059ed8bdff19810de722e46573a9e2fe6008/realesr-general-x4v3.onnx|7bc44e7f543da864a669e1840e30d82f8ae39ed213507b458415ec472e479aeb"
+  # DeepFilterNet 3 (MIT or Apache-2.0), torchDF single-graph streaming export
+  "deepfilternet3_streaming.onnx|https://huggingface.co/kimtos-labs/denoiser-dfn3/resolve/888f33c41851d7168ae31c3637c323b9e2f3c2a4/denoiser_model.onnx|fe5eb64fa2e4154c83f8e4935e82871c850c154387ee892e0ab65fe179e7d8c9"
+)
+
 foreach(_m IN LISTS _ai_models)
   string(REPLACE "|" ";" _m "${_m}")
   list(GET _m 0 _name)
   list(GET _m 1 _sha)
   _myobs_ai_fetch("${_ai_model_base}/${_name}" "${_sha}" "${MYOBS_AI_DEPS}/models/${_name}")
+  list(APPEND MYOBS_AI_MODEL_FILES "${MYOBS_AI_DEPS}/models/${_name}")
+endforeach()
+foreach(_m IN LISTS _ai_models_ext)
+  string(REPLACE "|" ";" _m "${_m}")
+  list(GET _m 0 _name)
+  list(GET _m 1 _url)
+  list(GET _m 2 _sha)
+  _myobs_ai_fetch("${_url}" "${_sha}" "${MYOBS_AI_DEPS}/models/${_name}")
   list(APPEND MYOBS_AI_MODEL_FILES "${MYOBS_AI_DEPS}/models/${_name}")
 endforeach()
 
@@ -109,6 +129,9 @@ target_sources(
     ai-capture.h
     background-filter.c
     lowlight-filter.c
+    face-filter.c
+    upscale-filter.c
+    denoise-filter.c
 )
 
 # ONNX Runtime is loaded at runtime from the plugin folder (LoadLibraryEx with the full path), never linked: Windows

@@ -1,7 +1,7 @@
 # Builds the "ai-test" scene collection: a CC0 photo of a person (Unsplash via Wikimedia Commons,
 # "Man working on laptop outside", rawpixel, CC0) in four quadrants with AI Background (myobs) set to
 # blur / replace with image / green screen / show mask, plus a dark copy with AI Low-light Enhance.
-#   python plugins/myobs-ai/test/ai_test_setup.py [--model mediapipe] [--device 0] [--lowlight]
+#   python plugins/myobs-ai/test/ai_test_setup.py [--model mediapipe] [--device 0] [--lowlight | --face | --upscale | --denoise]
 # Then: python myobs/scripts/private_run.py --name ai --collection ai-test --wait 25 --shot .cache\ai.png
 #       --pattern "myobs-ai|error"
 # The script also copies ONNX Runtime, DirectML and the models into the private run copy (private_run only
@@ -13,6 +13,9 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--model", default="mediapipe")
 ap.add_argument("--device", type=int, default=0, help="0 = GPU (DirectML), 1 = CPU")
 ap.add_argument("--lowlight", action="store_true", help="test AI Low-light Enhance instead")
+ap.add_argument("--face", action="store_true", help="test AI Face Framing (original vs framed, largest + fit all)")
+ap.add_argument("--upscale", action="store_true", help="test AI Upscale on a 320x180 copy (bilinear vs AI)")
+ap.add_argument("--denoise", action="store_true", help="test AI Noise Removal on a looping noisy speech wav")
 ap.add_argument("--settings", default="{}", help="extra AI Background settings as JSON")
 a = ap.parse_args()
 
@@ -76,7 +79,67 @@ def item(i, name, uid, x, y, s):
             "bounds": {"x": 0.0, "y": 0.0}, "private_settings": {}}
 
 sources, items = [], []
-if a.lowlight:
+if a.face:
+    # left: original; right: framed (largest face); bottom: two people, fit all
+    two = Image.new("RGB", (1920, 1080))
+    two.paste(test.resize((960, 540)), (0, 270))
+    two.paste(test.transpose(Image.FLIP_LEFT_RIGHT).resize((960, 540)), (960, 270))
+    two_path = os.path.join(cache, "test_two.png")
+    two.save(two_path)
+    extra = json.loads(a.settings)
+    def ff(framing):
+        fs = {"framing": framing, "device": a.device, "log_timing": True, "smoothing": 0.3}
+        fs.update(extra)
+        return [src("AI Face Framing", "myobs_ai_face_filter", fs)]
+    quads = [("face_original", test_path, None, 0, 0), ("face_framed", test_path, ff(0), 960, 0),
+             ("two_original", two_path, None, 0, 540), ("two_fit_all", two_path, ff(1), 960, 540)]
+    for n, (name, path, filters, x, y) in enumerate(quads):
+        s = src(name, "image_source", {"file": path.replace("\\", "/")}, filters)
+        sources.append(s)
+        items.append(item(n + 1, name, s["uuid"], x, y, 0.5))
+elif a.upscale:
+    low = test.resize((320, 180), Image.BICUBIC)
+    low_path = os.path.join(cache, "test_lowres.png")
+    low.save(low_path)
+    extra = json.loads(a.settings)
+    fs = {"scale": 4, "amount": 1.0, "device": a.device, "log_timing": True}
+    fs.update(extra)
+    # face region, zoomed 9x: left plain upscale of the 320x180 source, right AI x4 (crop in source pixels)
+    s = src("low_bilinear", "image_source", {"file": low_path.replace("\\", "/")})
+    sources.append(s)
+    it = item(1, s["name"], s["uuid"], 6, 0, 9.0)
+    it.update({"crop_left": 165, "crop_right": 49, "crop_top": 0, "crop_bottom": 60})
+    items.append(it)
+    s = src("low_ai", "image_source", {"file": low_path.replace("\\", "/")},
+            [src("AI Upscale", "myobs_ai_upscale_filter", fs)])
+    sources.append(s)
+    k = fs["scale"]
+    it = item(2, s["name"], s["uuid"], 966, 0, 9.0 / k)
+    it.update({"crop_left": 165 * k, "crop_right": 49 * k, "crop_top": 0, "crop_bottom": 60 * k})
+    items.append(it)
+elif a.denoise:
+    import numpy as np, scipy.io.wavfile as wav
+    noisy = os.path.join(cache, "noisy_snr0.wav")
+    if not os.path.exists(noisy):
+        url = "https://github.com/Rikorose/DeepFilterNet/raw/main/assets/noisy_snr0.wav"
+        open(noisy, "wb").write(urllib.request.urlopen(url).read())
+    # 3 s of the noise floor only (first 0.3 s of the file repeated) + the noisy speech: the log shows the level
+    r, d = wav.read(noisy)
+    noise = np.tile(d[:14400], 10)
+    test_wav = os.path.join(cache, "test_noisy.wav")
+    wav.write(test_wav, r, np.concatenate([noise, d]))
+    extra = json.loads(a.settings)
+    fs = {"log_timing": True}
+    fs.update(extra)
+    for n, (name, filters) in enumerate([("noisy_original", None),
+                                          ("noisy_denoised", [src("AI Noise Removal", "myobs_ai_denoise_filter", fs)])]):
+        s = src(name, "ffmpeg_source", {"local_file": test_wav.replace("\\", "/"), "looping": True,
+                                        "is_local_file": True, "restart_on_activate": True}, filters)
+        s["mixers"] = 255
+        s["monitoring_type"] = 0
+        sources.append(s)
+        items.append(item(n + 1, name, s["uuid"], 0, 0, 1.0))
+elif a.lowlight:
     quads = [("dark_original", None, 0, 270), ("dark_enhanced", {"strength": 1.0}, 960, 270)]
     for n, (name, fs, x, y) in enumerate(quads):
         filters = None

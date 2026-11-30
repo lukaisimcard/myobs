@@ -32,6 +32,18 @@ to each model in that repository:
   The conversion and packaging of all six files is also credited to Roy Shilkrot and Kaito Udagawa.
   License texts: Apache-2.0.txt, MIT.txt, GPL-3.0-only.txt
 
+Further models, each from a pinned revision:
+
+  ultraface-rfb-320.onnx             Ultra-Light-Fast-Generic-Face-Detector-1MB  Linzaer  MIT
+                                     (RFB-320), from the ONNX model zoo (onnx/models, commit 4c46cd00)
+  realesr-general-x4v3.onnx          Real-ESRGAN general x4 v3 (SRVGGNetCompact) Xintao Wang  BSD-3-Clause
+                                     ONNX export of the official v0.2.5.0 weights (sha256 of the .pth
+                                     8dc7edb9...), Hugging Face SteveShines-0123/realesr-general-x4v3-onnx
+  deepfilternet3_streaming.onnx      DeepFilterNet 3, single-graph streaming     Hendrik Schroeter et al.
+                                     export (torchDF by grazder), Hugging Face   MIT or Apache-2.0
+                                     kimtos-labs/denoiser-dfn3 (commit 888f33c4), saved as denoiser_model.onnx
+  License texts: MIT.txt, Apache-2.0.txt, BSD-3-Clause-RealESRGAN.txt
+
 Note on RVM: the Robust Video Matting weights are GPL-3.0-only. myobs is GPL-2.0-or-later, so a build that
 bundles RVM is distributed under GPL-3.0 as a whole. To leave it out, configure with
 -DMYOBS_AI_GPL3_MODELS=OFF; the model then disappears from the filter's model list.

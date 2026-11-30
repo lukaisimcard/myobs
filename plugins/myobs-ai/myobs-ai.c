@@ -9,11 +9,14 @@ OBS_MODULE_USE_DEFAULT_LOCALE("myobs-ai", "en-US")
 
 MODULE_EXPORT const char *obs_module_description(void)
 {
-	return "myobs AI filters: background removal / blur / replace and low-light enhance (ONNX Runtime, DirectML)";
+	return "myobs AI filters: background removal / blur / replace, low-light enhance, face framing, upscale and noise removal (ONNX Runtime, DirectML)";
 }
 
 extern struct obs_source_info myobs_ai_background_filter;
 extern struct obs_source_info myobs_ai_lowlight_filter;
+extern struct obs_source_info myobs_ai_face_filter;
+extern struct obs_source_info myobs_ai_upscale_filter;
+extern struct obs_source_info myobs_ai_denoise_filter;
 
 static gs_effect_t *g_effect;
 
@@ -66,6 +69,9 @@ bool obs_module_load(void)
 
 	obs_register_source(&myobs_ai_background_filter);
 	obs_register_source(&myobs_ai_lowlight_filter);
+	obs_register_source(&myobs_ai_face_filter);
+	obs_register_source(&myobs_ai_upscale_filter);
+	obs_register_source(&myobs_ai_denoise_filter);
 	return true;
 }
 

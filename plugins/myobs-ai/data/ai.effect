@@ -114,6 +114,22 @@ float4 PSGain(VertData v_in) : TARGET
 	return float4(rgb * c.a, c.a);
 }
 
+// upscale: blend the network result with a bilinear upscale of the source (alpha from the source)
+float4 PSDetail(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv);
+	float3 s = bgtex.Sample(def_sampler, v_in.uv).rgb;
+	float3 rgb = saturate(lerp(c.rgb, s, gain_amount.x));
+	return float4(rgb * c.a, c.a);
+}
+
+// face framing: crop (uv = uv * xy + zw) of the source, premultiplied out
+float4 PSCrop(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(def_sampler, v_in.uv * uvxf.xy + uvxf.zw);
+	return float4(c.rgb * c.a, c.a);
+}
+
 technique Remove { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSRemove(v_in); } }
 technique Weight { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSWeight(v_in); } }
 technique Blur { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSBlur(v_in); } }
@@ -122,3 +138,5 @@ technique ColorComposite { pass { vertex_shader = VSDefault(v_in); pixel_shader 
 technique ImageComposite { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSImageComposite(v_in); } }
 technique Mask { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSMask(v_in); } }
 technique Gain { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSGain(v_in); } }
+technique Detail { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSDetail(v_in); } }
+technique Crop { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSCrop(v_in); } }
