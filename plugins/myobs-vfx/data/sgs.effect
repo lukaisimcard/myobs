@@ -1,0 +1,225 @@
+/*
+ * myobs Stroke / Glow / Shadow
+ *
+ * Jump flood (JFA) distance field of the source's alpha, computed for both sides at once:
+ *   seeds.xy = nearest opaque pixel   (for pixels outside the shape)
+ *   seeds.zw = nearest transparent px (for pixels inside the shape)
+ * Composite then builds a signed distance (negative inside) and draws, back to front:
+ * drop shadow, outer glow, source, inner glow, stroke.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d seeds;
+
+uniform float2 size = {0.0, 0.0};       /* texture size in px */
+uniform float jump = 0.0;        /* JFA step in px */
+
+uniform float stroke_lo = 0.0;   /* stroke band in signed distance px */
+uniform float stroke_hi = 0.0;
+uniform float stroke_alpha = 0.0;
+uniform int fill_type = 0;     /* 0 solid, 1 gradient, 2 rainbow */
+uniform float4 stroke_color = {0.0, 0.0, 0.0, 0.0};
+uniform float4 stroke_color2 = {0.0, 0.0, 0.0, 0.0};
+uniform float2 fill_dir = {0.0, 0.0};
+uniform float rainbow_scale = 0.0;
+uniform float rainbow_phase = 0.0;
+
+uniform float glow_size = 0.0;
+uniform float glow_intensity = 0.0;
+uniform float glow_falloff = 0.0;
+uniform float4 glow_color = {0.0, 0.0, 0.0, 0.0};
+uniform float iglow_size = 0.0;
+uniform float iglow_intensity = 0.0;
+uniform float4 iglow_color = {0.0, 0.0, 0.0, 0.0};
+
+uniform float2 shadow_offset = {0.0, 0.0}; /* px */
+uniform float shadow_blur = 0.0;
+uniform float4 shadow_color = {0.0, 0.0, 0.0, 0.0};
+uniform float source_alpha = 0.0;
+
+sampler_state point_clamp {
+	Filter   = Point;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+sampler_state linear_clamp {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+/* Seeds are stored as offsets (seed - pixel) so half floats are exact; 60000 = none yet */
+float4 PSInit(VertData v_in) : TARGET
+{
+	float a = image.Sample(point_clamp, v_in.uv).a;
+	float4 s;
+	s.xy = a >= 0.5 ? float2(0.0, 0.0) : float2(60000.0, 60000.0);
+	s.zw = a < 0.5 ? float2(0.0, 0.0) : float2(60000.0, 60000.0);
+	return s;
+}
+
+float4 PSJump(VertData v_in) : TARGET
+{
+	float2 p = floor(v_in.uv * size) + 0.5;
+	float4 best = seeds.Sample(point_clamp, v_in.uv);
+	float bo = length(best.xy);
+	float bi = length(best.zw);
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++) {
+			float2 o = float2(x, y) * jump;
+			float2 q = p + o;
+			float4 c;
+			if (q.x < 0.0 || q.y < 0.0 || q.x > size.x || q.y > size.y) {
+				/* outside the image counts as transparent */
+				c = float4(60000.0, 60000.0, 0.0, 0.0);
+			} else {
+				c = seeds.Sample(point_clamp, q / size);
+			}
+			if (c.x < 50000.0) {
+				float2 cand = o + c.xy;
+				float d = length(cand);
+				if (d < bo) {
+					bo = d;
+					best.xy = cand;
+				}
+			}
+			if (c.z < 50000.0) {
+				float2 cand = o + c.zw;
+				float d = length(cand);
+				if (d < bi) {
+					bi = d;
+					best.zw = cand;
+				}
+			}
+		}
+	}
+	return best;
+}
+
+/* signed distance to the shape edge at uv, negative inside */
+float sdist(float2 uv)
+{
+	float4 s = seeds.Sample(point_clamp, uv);
+	float a = image.Sample(linear_clamp, uv).a;
+	float d;
+	if (a >= 0.5)
+		d = -(length(s.zw) - 0.5);
+	else
+		d = length(s.xy) - 0.5;
+	/* sub-pixel edge from the alpha itself */
+	if (abs(d) <= 1.0)
+		d = 0.5 - a;
+	return d;
+}
+
+float3 hue_rgb(float h)
+{
+	float3 k = abs(frac(h + float3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+	return saturate(k - 1.0);
+}
+
+float4 over(float4 top, float4 bottom)
+{
+	return top + bottom * (1.0 - top.a);
+}
+
+float4 premul(float3 rgb, float a)
+{
+	return float4(rgb * a, a);
+}
+
+float4 PSComposite(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 p = uv * size;
+	float4 src = image.Sample(linear_clamp, uv) * source_alpha;
+	float sd = sdist(uv);
+	float ext = max(stroke_hi, 0.0); /* outer edge of shape + stroke */
+	float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+
+	/* drop shadow of shape + outer stroke */
+	if (shadow_color.a > 0.0) {
+		float2 suv = uv - shadow_offset / size;
+		float ss = 100000.0;
+		if (suv.x >= 0.0 && suv.y >= 0.0 && suv.x <= 1.0 && suv.y <= 1.0)
+			ss = sdist(suv) - ext;
+		float b = max(shadow_blur, 0.5);
+		float sa = 1.0 - smoothstep(-b * 0.5, b, ss);
+		acc = premul(shadow_color.rgb, sa * shadow_color.a);
+	}
+
+	/* outer glow */
+	if (glow_intensity > 0.0 && glow_size > 0.0) {
+		float t = saturate(1.0 - max(sd - ext, 0.0) / glow_size);
+		float g = saturate(pow(t, glow_falloff) * glow_intensity);
+		acc = over(premul(glow_color.rgb, g * glow_color.a), acc);
+	}
+
+	acc = over(src, acc);
+
+	/* inner glow */
+	if (iglow_intensity > 0.0 && iglow_size > 0.0 && sd < 0.0) {
+		float inner_edge = max(-stroke_lo, 0.0);
+		float t = saturate(1.0 - max(-sd - inner_edge, 0.0) / iglow_size);
+		float g = saturate(pow(t, glow_falloff) * iglow_intensity) * src.a;
+		acc = over(premul(iglow_color.rgb, g * iglow_color.a), acc);
+	}
+
+	/* stroke */
+	if (stroke_alpha > 0.0 && stroke_hi > stroke_lo) {
+		float cov = saturate(sd - stroke_lo + 0.5) * saturate(stroke_hi - sd + 0.5);
+		if (cov > 0.0) {
+			float4 c = stroke_color;
+			if (fill_type == 1) {
+				float t = saturate(dot(uv - 0.5, fill_dir) + 0.5);
+				c = lerp(stroke_color, stroke_color2, t);
+			} else if (fill_type == 2) {
+				c = float4(hue_rgb(dot(p, fill_dir) / rainbow_scale + rainbow_phase), stroke_color.a);
+			}
+			acc = over(premul(c.rgb, c.a * cov * stroke_alpha), acc);
+		}
+	}
+	return acc;
+}
+
+technique Init
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSInit(v_in);
+	}
+}
+
+technique Jump
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSJump(v_in);
+	}
+}
+
+technique Composite
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSComposite(v_in);
+	}
+}

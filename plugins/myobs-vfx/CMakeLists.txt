@@ -22,6 +22,7 @@ target_sources(
     animate-filter.c
     move-filters.c
     zoom-filters.c
+    sgs-filter.c
     audio-visualizer.c
 )
 
