@@ -2,11 +2,19 @@
 #include <util/bmem.h>
 #include <string.h>
 #include "ai-capture.h"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 static void *worker_main(void *data)
 {
 	struct ai_capture *c = data;
 	os_set_thread_name(c->thread_name);
+#ifdef _WIN32
+	/* inference is background work: a game (or the encoder) goes first */
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
 	while (os_event_wait(c->event) == 0) {
 		if (c->stop)
 			break;

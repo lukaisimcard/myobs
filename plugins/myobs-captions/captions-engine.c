@@ -14,6 +14,10 @@
 
 #include <math.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 #define IN_MAX_SECONDS 30
 #define VAD_FRAME_MS 20
@@ -339,6 +343,10 @@ static void *worker(void *data)
 {
 	struct cap_engine *e = data;
 	os_set_thread_name("myobs-captions");
+#ifdef _WIN32
+	/* speech recognition is background work: a game (or the encoder) goes first */
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
 	struct fbuf local = {0};
 
 	for (;;) {
@@ -353,8 +361,6 @@ static void *worker(void *data)
 		if (os_event_timedwait(e->stop_event, (unsigned long)step) == 0)
 			break;
 
-		ensure_model(e);
-
 		pthread_mutex_lock(&e->mutex);
 		const bool reset = e->reset_req;
 		e->reset_req = false;
@@ -366,6 +372,9 @@ static void *worker(void *data)
 		const uint64_t end_ns = e->in_end_ns;
 		pthread_mutex_unlock(&e->mutex);
 
+		/* the model (hundreds of MB) loads with the first audio, not while the filter is idle */
+		if (local.len || e->seg.len)
+			ensure_model(e);
 		if (reset) {
 			e->seg.len = 0;
 			e->seg_len_last_run = 0;
