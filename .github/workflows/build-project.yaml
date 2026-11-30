@@ -51,6 +51,12 @@ jobs:
             *) ;;
           esac
 
+          # myobs fork: no signing/notarization secrets outside obsproject
+          if [[ "${{ github.repository_owner }}" != 'obsproject' ]]; then
+            config_data[0]='codesign:false'
+            config_data[1]='notarize:false'
+          fi
+
           for config in "${config_data[@]}"; do
             IFS=':' read -r key value <<< "${config}"
             echo "${key}=${value}" >> $GITHUB_OUTPUT
@@ -254,6 +260,7 @@ jobs:
 
   flatpak-build:
     name: Flatpak 📦
+    if: github.repository_owner == 'obsproject'
     runs-on: ubuntu-26.04
     needs: check-event
     defaults:
@@ -384,7 +391,7 @@ jobs:
     name: Windows 🪟
     strategy:
       matrix:
-        architecture: [x64, arm64]
+        architecture: [x64]
     runs-on: windows-2025-vs2026
     needs: check-event
     defaults:
