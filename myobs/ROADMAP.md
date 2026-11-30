@@ -93,5 +93,5 @@ OBS merges stay easy.
 | Scene Notes Dock | Scene Notes dock | in progress |
 | Advanced Scene Switcher | Auto Scene Switcher dock | in progress |
 | Source Record | Source Record filter | in progress |
-| ntsc-rs (not a forum plugin) | NTSC / VHS live filter on the real ntsc-rs engine | in progress |
+| ntsc-rs (not a forum plugin) | NTSC / VHS live filter on the real ntsc-rs engine | **done** |
 | Aitum Vertical | Vertical canvas | planned |

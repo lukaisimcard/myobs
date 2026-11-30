@@ -126,6 +126,10 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
 - **Scale to Sound** and **Mouse Zoom** (Zoominator-style: follow the cursor, zoom on hotkey or click).
 - **Shake handheld sway**: style (smooth, handheld, nervous, walking), side/up-down/roll, speed, tremor,
   breathing zoom, step bob, camera weight.
+- **NTSC / VHS (ntsc-rs)** (plugins/myobs-ntsc): the real ntsc-rs engine (pinned 8cfc510, MIT/ISC/Apache) live as a
+  filter on any source. All 60 ntsc-rs settings, load/save ntsc-rs preset JSON files, 6 built-in presets,
+  processing resolution 240p..native (480p default: about 7-10 ms/frame on 1080p, async, drops instead of stalling).
+  Needs cargo to build (Rust wrapper crate in ntsc-ffi). Test: `python plugins/myobs-ntsc/test/ntsc_test_setup.py`.
 
 ## History
 
