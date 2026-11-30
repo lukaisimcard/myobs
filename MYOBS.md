@@ -171,6 +171,14 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
   tracker; multi-class with presets; boxes/labels/IDs/trails/count; masks (blur, pixelate, solid, transparent, sticker,
   invert, binary, precise person); follow cam; 4 zones with triggers (scene, source, record, clip, signal); live JSON,
   proc get_detections and a detections signal. About 25-34 ms per detect on an RTX 3060 Ti, faces 12 ms.
+- **Virtual Key Light v2** (myobs-filters): up to 4 lights (spot, soft box, point, strip, ring, rim, beam), falloffs, blend modes;
+  solid / gradient (2-4 stops, linear/radial/angular, spin), rainbow, palette cycle, Kelvin, hue shift, 7 palettes;
+  paths (orbit, sway, figure-8, wander, bounce, searchlight), pulse/candle/fluorescent/broken neon/strobe, audio react;
+  luma-normal 3D shading, specular, protect skin, haze, flare/leaks; 15 presets, hotkeys. 0.12-0.41 ms at 1080p. Old settings load the same.
+- **myobs Aero Dark theme** (new default): dark Win7 Aero (glass captions, glossy pill buttons, Explorer selection, glossy meters);
+  Tools > Aero Glass (Win11 acrylic caption, blurred menus). All colors are vars, so the Theme Editor accent applies.
+- **Theme Editor** (Tools > Theme Editor, MyobsThemeEditor.cpp): every theme variable in 13 tabs, quick accent/darkness/
+  roundness/density/font, gradients, extra QSS, live preview; save user themes; share as .myobstheme (export/import, validated).
 - **Control docks** (frontend/myobs): Downstream Keyer (overlay scenes on air over every scene, show/hide hotkeys, fade),
   Scene Notes (rich text per scene), Auto Scene Switcher (rules: window, idle, time, audio level, media end).
 - **More docks and tools** (frontend/myobs): Quick Access (search every source, properties/filters/interact, favourites),
