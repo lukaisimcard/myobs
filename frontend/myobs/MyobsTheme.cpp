@@ -16,6 +16,7 @@
 #include <QListWidget>
 #include <QMenuBar>
 #include <QPointer>
+#include <QStyle>
 #include <QTimer>
 
 #include <functional>
@@ -126,6 +127,48 @@ void ThemeTest(OBSBasic *main)
 	};
 
 	at(0, [main, shot]() { shot(main, "main"); });
+
+	/* Live look of the controls: stream + record + virtual camera marked active */
+	at(300, [main, shot]() {
+		for (const char *n : {"streamButton", "recordButton", "virtualCamButton"}) {
+			if (auto *b = main->findChild<QWidget *>(n)) {
+				b->setProperty("class", "state-active");
+				b->style()->unpolish(b);
+				b->style()->polish(b);
+			}
+		}
+		if (QDockWidget *c = MyobsBridge::ControlsDock(main))
+			QTimer::singleShot(200, c, [c, shot]() { shot(c, "controls_live"); });
+	});
+	at(500, [main]() {
+		for (const char *n : {"streamButton", "recordButton", "virtualCamButton"}) {
+			if (auto *b = main->findChild<QWidget *>(n)) {
+				b->setProperty("class", "");
+				b->style()->unpolish(b);
+				b->style()->polish(b);
+			}
+		}
+	});
+
+	/* Every hidden myobs dock, floated so each is visible, one shot each */
+	at(300, [main, shot]() {
+		int i = 0;
+		for (QDockWidget *d : main->findChildren<QDockWidget *>()) {
+			if (d->isVisible())
+				continue;
+			d->setFloating(true);
+			d->resize(360, 420);
+			d->move(main->mapToGlobal(QPoint(40 + (i % 3) * 380, 60 + (i / 3 % 2) * 440)));
+			d->show();
+			QString name = d->objectName().isEmpty() ? QString::number(i) : d->objectName();
+			QTimer::singleShot(900, d, [d, shot, name]() {
+				shot(d, "dock_" + name);
+				d->hide();
+			});
+			i++;
+		}
+	});
+	at(1200, []() {});
 
 	/* File menu, opened under the menu bar */
 	at(500, [main]() {

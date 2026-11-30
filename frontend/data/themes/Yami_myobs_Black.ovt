@@ -53,7 +53,7 @@
     --text: #E6E6E6;
     --text_light: #FFFFFF;
     --text_muted: #8A8F98;
-    --text_disabled: #555A62;
+    --text_disabled: #6B7079;
 
     --border_color: #1F1F25;
     --border_strong: #2E2E36;
