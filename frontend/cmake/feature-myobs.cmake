@@ -3,6 +3,7 @@ target_sources(
   PRIVATE
     myobs/Myobs.cpp
     myobs/Myobs.hpp
+    myobs/Myobs3DPreviewNav.cpp
     myobs/MyobsAudioReconnect.cpp
     myobs/MyobsAutoSwitcher.cpp
     myobs/MyobsBackup.cpp

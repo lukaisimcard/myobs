@@ -142,6 +142,10 @@ static void InsertAfter(QMenu *menu, QAction *anchor, QAction *action)
 		menu->addAction(action);
 }
 
+namespace myobs {
+void Init3DPreviewNav(OBSBasic *main); /* Myobs3DPreviewNav.cpp */
+}
+
 void MyobsInit(OBSBasic *main)
 {
 	Ui::OBSBasic *ui = MyobsBridge::ui(main);
@@ -177,6 +181,7 @@ void MyobsInit(OBSBasic *main)
 	InitCategories(main); /* MyobsCategories.cpp: dev test only, menus hook in directly */
 	InitThemeEditor(main); /* MyobsThemeEditor.cpp: Tools > Theme Editor..., Settings button */
 	MyobsUiTest(main);
+	Init3DPreviewNav(main); /* Myobs3DPreviewNav.cpp: Alt+drag 3D camera in the preview */
 }
 
 void MyobsFirstRun(OBSBasic *main)
