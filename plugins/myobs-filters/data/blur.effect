@@ -1,0 +1,195 @@
+/*
+ * myobs Blur pack
+ *
+ * Gaussian / tilt-shift / region: separable gaussian (horizontal pass into a
+ * texture, then vertical pass). Each tap pair uses one bilinear fetch placed
+ * between two texels, so a radius of R px costs about R/2 fetches per pass.
+ * The blur radius is scaled per pixel by a mask (tilt-shift band or region
+ * shape), so the sharp area stays fully sharp and the edges ramp smoothly.
+ * Zoom / spin: single pass, samples along a line towards the center or along
+ * an arc around it, jittered per pixel to hide banding.
+ * Premultiplied alpha in and out.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+uniform float2 texel;      /* 1 / size */
+uniform float2 size;       /* px */
+uniform float2 dir;        /* (1,0) or (0,1) */
+uniform float radius;      /* max blur radius in px */
+uniform int pairs;         /* loop bound: ceil(radius / 2) */
+uniform int mode;          /* 0 gaussian, 1 tilt-shift, 2 zoom, 3 spin, 4 region */
+
+/* tilt-shift */
+uniform float focus_pos;   /* 0..1 position of the sharp band (along its normal) */
+uniform float focus_width; /* fraction of the image height */
+uniform float focus_fall;  /* fraction of the image height */
+uniform float2 band_normal;
+
+/* zoom / spin / region */
+uniform float2 center;     /* 0..1 */
+uniform float amount;      /* zoom: fraction of distance, spin: radians */
+uniform float inner;       /* zoom/spin: sharp radius as a fraction of the height */
+uniform float2 region_half;/* px */
+uniform int region_shape;  /* 0 rectangle, 1 ellipse */
+uniform float feather;     /* px */
+uniform float invert;      /* 1 = blur outside the region */
+uniform float show_mask;
+
+sampler_state linear_clamp {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+/* 0 = sharp, 1 = full blur */
+float blur_mask(float2 uv)
+{
+	if (mode == 1) {
+		float2 p = (uv - float2(0.5, focus_pos)) * size;
+		float d = abs(dot(p, band_normal)) / size.y;
+		float h = focus_width * 0.5;
+		return smoothstep(h, h + max(focus_fall, 0.0001), d);
+	}
+	if (mode == 4) {
+		float2 p = (uv - center) * size;
+		float sd;
+		if (region_shape == 1) {
+			float2 q = p / max(region_half, float2(1.0, 1.0));
+			sd = (length(q) - 1.0) * min(region_half.x, region_half.y);
+		} else {
+			float2 q = abs(p) - region_half;
+			sd = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0);
+		}
+		float f = max(feather, 0.5);
+		float inside = 1.0 - smoothstep(-f * 0.5, f * 0.5, sd);
+		return lerp(inside, 1.0 - inside, invert);
+	}
+	return 1.0;
+}
+
+float4 gaussian(float2 uv)
+{
+	float r = radius * blur_mask(uv);
+	float4 center_px = image.SampleLevel(linear_clamp, uv, 0);
+	if (r < 0.5)
+		return center_px;
+
+	float sigma = r / 2.5;
+	float k = -0.5 / (sigma * sigma);
+	float4 sum = center_px;
+	float wsum = 1.0;
+	for (int i = 1; i <= pairs; i++) {
+		float a = float(i * 2 - 1);
+		if (a > r + 1.0)
+			break;
+		float b = a + 1.0;
+		float wa = exp(a * a * k);
+		float wb = exp(b * b * k);
+		float w = wa + wb;
+		float o = (a * wa + b * wb) / w;
+		float2 off = dir * texel * o;
+		sum += (image.SampleLevel(linear_clamp, uv + off, 0) + image.SampleLevel(linear_clamp, uv - off, 0)) * w;
+		wsum += 2.0 * w;
+	}
+	return sum / wsum;
+}
+
+float hash12(float2 p)
+{
+	float3 p3 = frac(float3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return frac((p3.x + p3.y) * p3.z);
+}
+
+#define RADIAL_SAMPLES 48
+
+float4 radial(float2 uv)
+{
+	float aspect = size.x / size.y;
+	float2 d = uv - center;
+	float2 da = float2(d.x * aspect, d.y);
+	float dist = length(da);
+	/* ramp the effect in outside the sharp inner circle */
+	float m = smoothstep(inner, inner + 0.15, dist);
+	if (m <= 0.0)
+		return image.SampleLevel(linear_clamp, uv, 0);
+
+	float jitter = hash12(uv * size);
+	float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+	for (int i = 0; i < RADIAL_SAMPLES; i++) {
+		float t = (float(i) + jitter) / float(RADIAL_SAMPLES) - 0.5;
+		float2 suv;
+		if (mode == 2) {
+			suv = center + d * (1.0 - t * amount * m);
+		} else {
+			float ang = t * amount * m;
+			float s = sin(ang), c = cos(ang);
+			float2 r = float2(da.x * c - da.y * s, da.x * s + da.y * c);
+			suv = center + float2(r.x / aspect, r.y);
+		}
+		sum += image.SampleLevel(linear_clamp, suv, 0);
+	}
+	return sum / float(RADIAL_SAMPLES);
+}
+
+float4 PSBlur(VertData v_in) : TARGET
+{
+	return gaussian(v_in.uv);
+}
+
+float4 PSBlurFinal(VertData v_in) : TARGET
+{
+	float4 c = gaussian(v_in.uv);
+	if (show_mask > 0.5) {
+		float m = blur_mask(v_in.uv);
+		c.rgb = lerp(c.rgb, float3(1.0, 0.2, 0.6) * c.a, m * 0.45);
+	}
+	return c;
+}
+
+float4 PSRadial(VertData v_in) : TARGET
+{
+	return radial(v_in.uv);
+}
+
+technique Blur
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBlur(v_in);
+	}
+}
+
+technique BlurFinal
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBlurFinal(v_in);
+	}
+}
+
+technique Radial
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSRadial(v_in);
+	}
+}

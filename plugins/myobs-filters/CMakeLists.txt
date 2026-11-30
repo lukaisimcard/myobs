@@ -17,6 +17,7 @@ target_sources(
           particles-source.c
           autolevel-dsp.h
           autolevel-filter.c
+          blur-filter.c
 )
 
 target_link_libraries(myobs-filters PRIVATE OBS::libobs $<$<PLATFORM_ID:Windows>:OBS::w32-pthreads>)
