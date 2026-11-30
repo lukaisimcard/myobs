@@ -13,4 +13,5 @@
 #define YOUTUBE_CLIENTID_HASH 0x@YOUTUBE_CLIENTID_HASH@
 #define YOUTUBE_SECRET_HASH   0x@YOUTUBE_SECRET_HASH@
 
-#define DEFAULT_THEME "com.obsproject.Yami.Original"
+/* myobs: own theme by default (frontend/data/themes/Yami_myobs.ovt) */
+#define DEFAULT_THEME "com.myobs.Yami.Myobs"

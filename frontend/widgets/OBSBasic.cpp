@@ -1982,8 +1982,10 @@ void OBSBasic::UpdateTitleBar()
 	const char *profile = config_get_string(App()->GetUserConfig(), "Basic", "Profile");
 	const char *sceneCollection = config_get_string(App()->GetUserConfig(), "Basic", "SceneCollection");
 
-	/* myobs: own name in the title bar, OBS version kept for bug reports */
-	name << "myobs (OBS " << App()->GetVersionString(false) << ")";
+	/* myobs: "myobs <release>", release = latest git tag (version string up to the first '-') */
+	std::string release = App()->GetVersionString(false);
+	release = release.substr(0, release.find('-'));
+	name << "myobs " << release;
 	if (safe_mode) {
 		name << " (" << Str("TitleBar.SafeMode") << ")";
 	}

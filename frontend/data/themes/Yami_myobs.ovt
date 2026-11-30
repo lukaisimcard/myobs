@@ -1,0 +1,211 @@
+/* ------------------------------------------------------------------------- *
+ * myobs theme
+ *
+ * A Variant Theme (Style) for Yami. It keeps the OBS layout and widgets but
+ * gives myobs its own look: deeper neutral greys, a teal accent instead of
+ * blue, rounder corners, accent-underlined dock titles and red "live" buttons.
+ *
+ * Only variables and a few extra rules are overridden, so upstream changes to
+ * Yami keep working. This is the default theme of myobs (see DEFAULT_THEME in
+ * frontend/cmake/templates/ui-config.h.in).
+ * ------------------------------------------------------------------------- */
+
+@OBSThemeMeta {
+    name: 'myobs';
+    id: 'com.myobs.Yami.Myobs';
+    extends: 'com.obsproject.Yami';
+    author: 'myobs';
+    dark: 'true';
+}
+
+@OBSThemeVars {
+    /* Neutral greys with a faint cool tint */
+    --grey1: #5E6470;
+    --grey2: #4A505B;
+    --grey3: #3B4049;
+    --grey4: #30343C;
+    --grey5: #262A31;
+    --grey6: #1C1F25;
+    --grey7: #15171C;
+    --grey8: #0D0E12;
+
+    /* Teal accent. The blue palette is remapped too, since Yami uses it
+       directly for sliders, progress bars and mixer badges. */
+    --blue1: #4FD1C9;
+    --blue2: #14ADA6;
+    --blue3: #0E8F8A;
+    --blue4: #0B6F6B;
+    --blue5: #08504D;
+    --blue6: #063936;
+
+    --primary: #0E8F8A;
+    --primary_light: #14ADA6;
+    --primary_lighter: #4FD1C9;
+    --primary_dark: #0B6F6B;
+    --primary_darker: #08504D;
+
+    --bg_window: var(--grey7);
+    --bg_base: var(--grey6);
+    --bg_preview: var(--grey8);
+
+    --text_muted: #9AA0AA;
+
+    --border_color: var(--grey4);
+    --border_radius: 6px;
+    --border_radius_small: 4px;
+    --border_radius_large: 10px;
+
+    --input_bg: var(--grey5);
+    --input_bg_hover: var(--grey4);
+    --input_bg_focus: var(--grey7);
+    --input_border: var(--grey3);
+    --input_border_hover: var(--grey1);
+    --input_border_focus: var(--primary_light);
+
+    --list_item_bg_selected: var(--primary_dark);
+    --list_item_bg_hover: var(--grey4);
+
+    --button_bg: var(--grey4);
+    --button_bg_hover: var(--grey3);
+    --button_bg_down: var(--grey7);
+    --button_bg_disabled: var(--grey6);
+    --button_border: var(--grey4);
+    --button_border_hover: var(--primary);
+    --button_border_focus: var(--primary_light);
+
+    --live: #C8323F;
+    --live_hover: #DE4553;
+    --live_down: #9E2632;
+
+    --tab_bg_down: var(--primary_dark);
+    --tab_border_hover: var(--primary);
+    --tab_border_focus: var(--primary_lighter);
+    --tab_border_selected: var(--primary_light);
+
+    --scrollbar_size: 10px;
+    --scrollbar_handle: var(--grey3);
+    --scrollbar_bg: var(--grey6);
+    --scrollbar_hover: var(--primary_dark);
+    --scrollbar_down: var(--primary);
+    --scrollbar_border: var(--grey6);
+
+    --palette_link: var(--primary_lighter);
+    --palette_linkVisited: var(--primary_lighter);
+}
+
+/* Dock titles: flat bar with an accent underline */
+QDockWidget::title {
+    background-color: var(--grey6);
+    border: none;
+    border-bottom: 2px solid var(--primary);
+    padding: var(--padding_large) var(--padding_xlarge);
+    font-weight: bold;
+}
+
+/* Menu bar and status bar blend into the window */
+QMenuBar {
+    background: var(--grey8);
+}
+
+QMenuBar::item:selected {
+    background: var(--primary_dark);
+    border-radius: var(--border_radius_small);
+}
+
+QMenu::item:selected {
+    background: var(--primary_dark);
+}
+
+OBSBasicStatusBar {
+    background: var(--grey8);
+    border-top: 1px solid var(--grey5);
+}
+
+/* Preview surround */
+OBSQTDisplay {
+    qproperty-displayBackgroundColor: var(--grey8);
+}
+
+/* Small tool buttons under lists */
+QToolButton:hover,
+QPushButton[toolButton="true"]:hover {
+    background-color: var(--primary_dark);
+    border-color: var(--primary);
+}
+
+/* Controls dock: taller, rounder main buttons */
+#controlsFrame QPushButton {
+    border-radius: var(--border_radius_large);
+}
+
+#streamButton,
+#recordButton,
+#replayBufferButton,
+#broadcastButton,
+#virtualCamButton,
+#modeSwitch,
+#settingsButton,
+#exitButton {
+    padding: var(--padding_xlarge) var(--padding_large);
+    font-weight: bold;
+}
+
+/* Stream / record / pause: red while live */
+#streamButton:!hover:!pressed.state-active,
+#recordButton:!hover:!pressed.state-active,
+#pauseRecordButton:!hover:!pressed.state-active,
+#broadcastButton:!hover:!pressed.state-active {
+    background: var(--live);
+    border-color: var(--live);
+}
+
+#streamButton:hover:!pressed.state-active,
+#recordButton:hover:!pressed.state-active,
+#pauseRecordButton:hover:!pressed.state-active,
+#broadcastButton:hover:!pressed.state-active {
+    background: var(--live_hover);
+    border-color: var(--live_hover);
+}
+
+#streamButton:pressed.state-active,
+#recordButton:pressed.state-active,
+#pauseRecordButton:pressed.state-active,
+#broadcastButton:pressed.state-active {
+    background: var(--live_down);
+}
+
+/* Replay buffer, virtual camera and studio mode: teal while active */
+#replayBufferButton:!hover:!pressed.state-active,
+#virtualCamButton:!hover:!pressed.state-active,
+#modeSwitch:!hover:!pressed.state-active {
+    background: var(--primary);
+    border-color: var(--primary);
+}
+
+#replayBufferButton:hover:!pressed.state-active,
+#virtualCamButton:hover:!pressed.state-active,
+#modeSwitch:hover:!pressed.state-active {
+    background: var(--primary_light);
+    border-color: var(--primary_light);
+}
+
+/* Scene grid mode */
+.list-grid SceneTree::item:selected,
+.list-grid SceneTree::item:checked {
+    background-color: var(--primary_dark);
+}
+
+.list-grid SceneTree::item:hover {
+    background-color: var(--grey4);
+}
+
+/* Tabs */
+QTabBar::tab:selected {
+    border-bottom: 2px solid var(--primary_light);
+}
+
+/* Add Source dialog */
+SourceSelectButton QPushButton:checked {
+    background: var(--primary_dark);
+    border-color: var(--primary_light);
+}

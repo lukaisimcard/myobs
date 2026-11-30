@@ -56,9 +56,11 @@ git merge upstream/master
 |---|---|---|
 | `cmake/windows/architecture.cmake` | Pass toolset and VS instance to the 32-bit helper sub-build | Lets it use the portable VS Build Tools in `tools\vs` |
 | `.gitignore` | Allow `myobs/` and `MYOBS.md` | Track myobs files |
-| `frontend/widgets/OBSBasic.cpp` | Title bar shows `myobs (OBS <version>)` | Own name, OBS version kept for bug reports |
+| `frontend/widgets/OBSBasic.cpp` | Title bar shows `myobs <release>` (latest git tag, e.g. `myobs 33.0.1`), then portable mode, profile and scenes | Own name |
 | `frontend/widgets/OBSBasic_SysTray.cpp` | Tray tooltip and notifications say `myobs` | Own name |
 | `frontend/cmake/windows/obs.rc.in` | Exe FileDescription and ProductName are `myobs` | Own name in Task Manager and file properties |
+| `frontend/data/themes/Yami_myobs.ovt` (new) | myobs theme: Yami variant with neutral greys, teal accent, rounder corners, underlined dock titles, red live buttons | Own look, still OBS-like. Pick another in Settings > Appearance |
+| `frontend/cmake/templates/ui-config.h.in` | `DEFAULT_THEME` is `com.myobs.Yami.Myobs` | myobs theme by default |
 
 ## History
 
