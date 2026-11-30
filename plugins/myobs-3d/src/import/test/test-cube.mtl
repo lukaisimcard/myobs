@@ -1,0 +1,17 @@
+# materials for test-cube.obj
+newmtl checker
+Kd 1 1 1
+Ks 0.5 0.5 0.5
+Ns 96
+map_Kd checker.png
+
+newmtl bumpy
+Kd 0.4 0.6 0.9
+Ks 0.2 0.2 0.2
+Ns 20
+map_Bump -bm 0.8 bump.png
+
+newmtl plain
+Kd 0.9 0.8 0.2
+Ke 0.1 0.08 0
+d 0.85
