@@ -353,7 +353,11 @@ static void world_to_transform(const float w[16], struct m3d_transform *t)
 	float tr[3], q[4], sc[3];
 	imp_mat4_decompose(w, tr, q, sc);
 	vec3_set(&t->pos, tr[0], tr[1], tr[2]);
-	quat_set(&t->rot, q[0], q[1], q[2], q[3]);
+	/* direct assignment: libobs quat_set stores lanes reversed */
+	t->rot.x = q[0];
+	t->rot.y = q[1];
+	t->rot.z = q[2];
+	t->rot.w = q[3];
 	vec3_set(&t->scale, 1, 1, 1);
 }
 
