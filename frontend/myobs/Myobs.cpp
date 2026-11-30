@@ -158,6 +158,8 @@ void MyobsInit(OBSBasic *main)
 	main->AddDockWidget(CreateHealthDock(main), Qt::RightDockWidgetArea);
 	InitAudioReconnect(main);
 	InitLayouts(main);
+	InitMasterMeter(main);
+	InitSettingsSearch(main);
 	MyobsUiTest(main);
 }
 
@@ -302,6 +304,55 @@ void MyobsUiTest(OBSBasic *main)
 				*holder = nullptr;
 			});
 			t += 6000;
+		} else if (name == "settings-search") {
+			at(0, [main]() { MyobsBridge::OpenSettings(main); });
+			at(0, [arg]() {
+				QTimer::singleShot(1500, [arg]() {
+					QWidget *s = QApplication::activeModalWidget();
+					auto *edit = s ? s->findChild<QLineEdit *>("myobsSettingsSearch") : nullptr;
+					blog(LOG_INFO, "[myobs] uitest settings-search: box %s", edit ? "found" : "MISSING");
+					if (edit)
+						edit->setText(arg);
+				});
+				QTimer::singleShot(2500, [arg]() {
+					QWidget *s = QApplication::activeModalWidget();
+					if (!s)
+						return;
+					auto *list = s->findChild<QListWidget *>("listWidget");
+					QStringList shown;
+					for (int i = 0; list && i < list->count(); i++)
+						if (!list->item(i)->isHidden())
+							shown << list->item(i)->text() + "(" + list->item(i)->toolTip() + ")";
+					blog(LOG_INFO, "[myobs] uitest settings-search '%s': %s", arg.toUtf8().constData(),
+					     shown.join(", ").toUtf8().constData());
+					bool ok = s->grab().save(qEnvironmentVariable("MYOBS_UITEST_OUT", ".") + "/settings_" +
+								 QString(arg).replace(' ', '_') + ".png");
+					blog(LOG_INFO, "[myobs] uitest shot settings: %s", ok ? "saved" : "FAILED");
+					if (auto *dlg = qobject_cast<QDialog *>(s))
+						dlg->reject();
+				});
+			});
+			t += 2500;
+		} else if (name == "tone") {
+			/* plays MYOBS_UITEST_TONE (a wav file) on output channel 7 for 8 s, logs the master meter */
+			at(0, []() {
+				OBSDataAutoRelease s = obs_data_create();
+				obs_data_set_string(s, "local_file", qEnvironmentVariable("MYOBS_UITEST_TONE").toUtf8().constData());
+				obs_data_set_bool(s, "looping", true);
+				OBSSourceAutoRelease src = obs_source_create_private("ffmpeg_source", "myobs-uitest-tone", s);
+				obs_set_output_source(7, src);
+			});
+			for (int sec = 2; sec <= 8; sec += 2)
+				at(sec * 1000, [main]() {
+					blog(LOG_INFO, "[myobs] uitest master: %s",
+					     MasterMeterSummary(main).toUtf8().constData());
+				});
+			at(8100, [main, shot]() {
+				shot(main->findChild<QWidget *>("myobsMasterMeter"), "master_meter");
+				shot(main, "master_main");
+				obs_set_output_source(7, nullptr);
+			});
+			t += 8000;
 		} else if (name == "restore") {
 			at(0, [main]() { ShowRestoreDialog(main); });
 			at(1000, [shot]() {

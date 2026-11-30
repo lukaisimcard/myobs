@@ -9,5 +9,7 @@ target_sources(
     myobs/MyobsEncoders.cpp
     myobs/MyobsHealthDock.cpp
     myobs/MyobsLayouts.cpp
+    myobs/MyobsMasterMeter.cpp
     myobs/MyobsQuickStart.cpp
+    myobs/MyobsSettingsSearch.cpp
 )

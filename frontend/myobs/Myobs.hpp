@@ -60,5 +60,8 @@ void InitAudioReconnect(OBSBasic *main);
 void ShowCommandPalette(OBSBasic *main);
 void InitLayouts(OBSBasic *main);
 void ApplyLayout(OBSBasic *main, const QString &preset);
+void InitMasterMeter(OBSBasic *main);
+QString MasterMeterSummary(OBSBasic *main);
+void InitSettingsSearch(OBSBasic *main);
 
 } // namespace myobs
