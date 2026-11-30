@@ -271,7 +271,7 @@ static bool build(struct ai_session *s, bool gpu)
 		snprintf(s->device, sizeof(s->device), "GPU (DirectML, adapter %d: %s)", s->adapter,
 			 name[0] ? name : "?");
 	} else {
-		snprintf(s->device, sizeof(s->device), "CPU (%d threads)", s->threads ? s->threads : (int)os_get_logical_cores());
+		snprintf(s->device, sizeof(s->device), "CPU (%d threads)", s->threads);
 	}
 	return true;
 }
@@ -284,6 +284,11 @@ struct ai_session *ai_session_create(const char *model_path, bool use_gpu, int a
 	s->path = bstrdup(model_path);
 	s->adapter = adapter < 0 ? 0 : adapter;
 	s->threads = threads < 0 ? 0 : threads;
+	if (!s->threads) {
+		/* auto: a few threads per filter, so several AI filters do not oversubscribe the CPU */
+		int cores = os_get_physical_cores();
+		s->threads = cores >= 8 ? 4 : (cores >= 4 ? 2 : 1);
+	}
 	bool ok = false;
 	if (use_gpu && g_dml)
 		ok = build(s, true);

@@ -41,7 +41,7 @@ struct model_desc {
 static const struct model_desc models[] = {
 	{"mediapipe", "mediapipe.onnx", "AIBG.Model.MediaPipe", false, 1.0f / 255.0f, 0.0f, DEC_SOFTMAX2, false},
 	{"selfie", "selfie_segmentation.onnx", "AIBG.Model.Selfie", false, 1.0f / 255.0f, 0.0f, DEC_DIRECT, false},
-	{"multiclass", "selfie_multiclass_256x256.onnx", "AIBG.Model.Multiclass", false, 1.0f / 255.0f, 0.0f,
+	{"multiclass", "selfie_multiclass_256x256.onnx", "AIBG.Model.Multiclass", false, 2.0f / 255.0f, -1.0f,
 	 DEC_MULTICLASS, false},
 	{"pphumanseg", "pphumanseg_fp32.onnx", "AIBG.Model.PPHumanSeg", true, 2.0f / 255.0f, -1.0f, DEC_PROB2, false},
 #if MYOBS_AI_HAVE_RVM
@@ -223,8 +223,10 @@ static const float *infer(struct bg_filter *f, const uint8_t *rgba, uint32_t w, 
 	*owned = NULL;
 
 	if (m->dec == DEC_RVM) {
-		iw = (w / 16) * 16;
-		ih = (h / 16) * 16;
+		/* at most 512 px on the long side (the refiner runs at this size), multiples of 16 */
+		float sc = fminf(1.0f, 512.0f / (float)(w > h ? w : h));
+		iw = ((uint32_t)((float)w * sc) / 16) * 16;
+		ih = ((uint32_t)((float)h * sc) / 16) * 16;
 		if (iw < 64)
 			iw = 64;
 		if (ih < 64)
