@@ -1,4 +1,2 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg height="16px" viewBox="0 0 16 16" width="16px" xmlns="http://www.w3.org/2000/svg">
-    <path d="m 7 1 v 6 h -6 v 2 h 6 v 6 h 2 v -6 h 6 v -2 h -6 v -6 z m 0 0" fill="#fefefe"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="16px" height="16px" viewBox="0 0 16 16"><g stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10" fill="none" stroke="#fefefe"/><path d="M3 8h10" fill="none" stroke="#fefefe"/></g></svg>
