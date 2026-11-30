@@ -1,0 +1,140 @@
+/*
+ * myobs Green-screen Pro
+ *
+ * Key:     chroma (CbCr) distance to the key color with similarity and
+ *          smoothness, so shadows and highlights on the screen key evenly.
+ * Matte:   feather = soft blur of the matte (17 taps); choke shrinks (or
+ *          with negative values grows) the matte by re-thresholding the
+ *          blurred matte, which also removes the 1 px fringe.
+ * Spill:   the key color's chroma direction is removed from the foreground
+ *          (luma preserving), so green reflections on skin and hair go away.
+ * Wrap:    light wrap blends a blurred copy of the background source into
+ *          the edges of the foreground so it sits in the scene.
+ *
+ * Input is premultiplied alpha; output is premultiplied alpha.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d bg_image;
+
+uniform float2 texel;
+uniform float4 key_color;
+uniform float similarity;
+uniform float smoothness;
+uniform float spill;
+uniform float choke;        /* -1..1 */
+uniform float feather;      /* pixels */
+uniform float wrap_amount;  /* 0..1 */
+uniform float wrap_radius;  /* pixels */
+uniform float have_bg;
+uniform float show_matte;
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float2 cbcr(float3 c)
+{
+	return float2(-0.168736 * c.r - 0.331264 * c.g + 0.5 * c.b,
+		      0.5 * c.r - 0.418688 * c.g - 0.081312 * c.b);
+}
+
+float3 unpremul(float4 px)
+{
+	return px.a > 0.0001 ? px.rgb / px.a : float3(0.0, 0.0, 0.0);
+}
+
+float key_alpha(float2 uv)
+{
+	float4 px = image.Sample(def_sampler, uv);
+	float d = distance(cbcr(unpremul(px)), cbcr(key_color.rgb));
+	return saturate((d - similarity) / max(smoothness, 0.0001)) * px.a;
+}
+
+/* average of the matte on two rings of 8 taps around uv */
+float ring_matte(float2 uv, float radius)
+{
+	float sum = key_alpha(uv) * 2.0;
+	float wsum = 2.0;
+	for (int i = 0; i < 8; i++) {
+		float a = (float)i * 0.785398163;
+		float2 dir = float2(cos(a), sin(a)) * texel;
+		sum += key_alpha(uv + dir * radius) * 0.6;
+		sum += key_alpha(uv + dir * radius * 0.5) * 1.0;
+		wsum += 1.6;
+	}
+	return sum / wsum;
+}
+
+float3 remove_spill(float3 c)
+{
+	float y = dot(c, float3(0.299, 0.587, 0.114));
+	float2 ch = cbcr(c);
+	float2 kc = cbcr(key_color.rgb);
+	float kl = length(kc);
+	if (kl < 0.0001)
+		return c;
+	float2 kdir = kc / kl;
+	float s = dot(ch, kdir);
+	if (s > 0.0)
+		ch -= kdir * s * spill;
+	float cb = ch.x;
+	float cr = ch.y;
+	return saturate(float3(y + 1.402 * cr, y - 0.344136 * cb - 0.714136 * cr, y + 1.772 * cb));
+}
+
+float4 PSKey(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float4 px = image.Sample(def_sampler, uv);
+
+	float m = feather > 0.01 ? ring_matte(uv, feather) : key_alpha(uv);
+	float a;
+	if (choke >= 0.0)
+		a = saturate((m - choke) / max(1.0 - choke, 0.0001));
+	else
+		a = saturate(m / max(1.0 + choke, 0.0001));
+
+	if (show_matte > 0.5)
+		return float4(a, a, a, 1.0);
+
+	float3 c = remove_spill(unpremul(px));
+
+	if (have_bg > 0.5 && wrap_amount > 0.0) {
+		float3 bg = bg_image.Sample(def_sampler, uv).rgb * 0.2;
+		float wide = ring_matte(uv, wrap_radius);
+		for (int i = 0; i < 8; i++) {
+			float ang = (float)i * 0.785398163;
+			bg += bg_image.Sample(def_sampler, uv + float2(cos(ang), sin(ang)) * texel * wrap_radius).rgb * 0.1;
+		}
+		float edge = saturate((1.0 - wide) * 2.0);
+		c = lerp(c, max(c, bg), wrap_amount * edge);
+	}
+
+	return float4(c * a, a);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSKey(v_in);
+	}
+}
