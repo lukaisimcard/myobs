@@ -112,12 +112,20 @@ def main():
     # Windows exe / installer icons (small sizes rendered directly, sharper)
     ico_sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
     for ico in [out("frontend", "cmake", "windows", "obs-studio.ico"),
-                out("cmake", "bundle", "windows", "obs-studio.ico")]:
+                out("cmake", "bundle", "windows", "obs-studio.ico"),
+                out("plugins", "obs-vst3", "cmake", "windows", "obs-studio.ico")]:
         sized(master, 256).save(ico, sizes=ico_sizes)
 
     # Linux icons
     for n in (128, 256, 512):
         sized(master, n).save(out("frontend", "cmake", "linux", "icons", f"obs-logo-{n}.png"))
+
+    # macOS app icon (asset catalog + legacy icns)
+    appicon = out("frontend", "cmake", "macos", "Assets.xcassets", "AppIcon.appiconset")
+    for n in (16, 32, 128, 256, 512):
+        sized(master, n).save(os.path.join(appicon, f"icon_{n}x{n}.png"))
+        sized(master, n * 2).save(os.path.join(appicon, f"icon_{n}x{n}@2x.png"))
+    master.save(out("cmake", "macos", "resources", "AppIcon.icns"))
 
     # Tray: active = inverted, paused = grey
     sized(render(S, fg=0, bg=255), 256).save(out("frontend", "forms", "images", "tray_active.png"))
