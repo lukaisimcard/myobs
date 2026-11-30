@@ -71,6 +71,8 @@ OBS merges stay easy.
 - Undo history panel.
 - Per-scene audio presets.
 - Built-in chat dock: Twitch anonymous + Chat overlay source **done**; YouTube/Kick not yet (YouTube needs an API key).
+- 3D effects pack (shapes, depth, hologram, tunnel, shatter/fold + transition, stereo) **done**. Key Light v2 **done**.
+- Themes: myobs Aero Dark (black/white glass), myobs Black, Theme Editor with .myobstheme sharing **done**.
 - AI Detect (object detection, tracking, masks, zones) **done**.
 - AI Face Framing, AI Upscale, AI Noise Removal (DeepFilterNet) **done**.
 - Clips dock (replay buffer, thumbnails) **done**. Compact Stats strip in Health dock **done**.

@@ -182,6 +182,11 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
 - **Performance pass** (same output, checked by exact PNG diff): particles 0.22 -> 0.14 ms, Webcam Enhance 0.38 -> 0.27 ms and
   skipped when neutral, Looks skipped at 0 intensity, ntsc-rs drawn 3x 1.37 -> 0.66 ms (runs once per frame), vertical canvas
   not rendered while its dock is hidden, master meter/Health/stats/lower thirds idle when hidden. Profiling: MYOBS_UITEST perf:<s>.
+- **3D effects** (myobs-vfx): 3D Shapes (cube, 6-tile cube, sphere, cylinder, donut, page curl, curved, flag, ripple; camera, spin,
+  lighting, reflection floor), Depth 2.5D (photo parallax, relief, pins, voxels, points, wireframe, contour), Hologram,
+  Tunnel / Kaleido 3D (tunnel, mirror room, vortex, cube fly-through), Fold / Shatter 3D (shatter, crumble, explode, flip,
+  random flip, blinds, cubes, glow tiles, letter, origami; hotkey; also a scene transition), Stereo 3D (anaglyph, side by
+  side, wiggle). Presets, auto animation, audio react. 0.06-0.86 ms at 1080p.
 - **Control docks** (frontend/myobs): Downstream Keyer (overlay scenes on air over every scene, show/hide hotkeys, fade),
   Scene Notes (rich text per scene), Auto Scene Switcher (rules: window, idle, time, audio level, media end).
 - **More docks and tools** (frontend/myobs): Quick Access (search every source, properties/filters/interact, favourites),
