@@ -32,6 +32,9 @@ target_sources(
     shapes3d-filter.c
     depth3d-filter.c
     holo3d-filter.c
+    tunnel3d-filter.c
+    fold3d-filter.c
+    stereo3d-filter.c
 )
 
 target_link_libraries(myobs-vfx PRIVATE OBS::libobs $<$<PLATFORM_ID:Windows>:OBS::w32-pthreads>)

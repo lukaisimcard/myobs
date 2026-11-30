@@ -1,0 +1,320 @@
+/*
+ * myobs VFX Fold / Shatter: the source is cut into pieces that move in 3D.
+ * All motion is computed in the vertex shader from per-piece data, so every mode is one
+ * static mesh draw.
+ *
+ * modes: 0 shatter (triangle shards), 1 origami strips (accordion fold), 2 flip tiles,
+ *        3 blinds, 4 letter fold (three panels), 5 cube tiles (tiles turn like cubes)
+ *
+ * mesh data:  pos.xy = vertex uv, t1.xy = piece center uv, t1.zw = piece index (i, j),
+ *             nrm.xyz = random values in 0..1, nrm.w = unused
+ * image  = front (the source), image2 = back side / the scene behind (transitions)
+ */
+
+uniform float4x4 ViewProj;
+uniform float4x4 Model;
+uniform float4x4 ViewRot;
+uniform texture2d image;
+uniform texture2d image2;
+
+uniform int mode = 0;
+uniform float2 size = {1920.0, 1080.0};
+uniform float2 grid = {16.0, 9.0};
+uniform float progress = 0.0;     /* 0 = assembled, 1 = fully apart / flipped */
+uniform float time = 0.0;
+uniform float spread = 0.5;       /* how much the pieces' start times are staggered */
+uniform int order = 0;            /* stagger: 0 left->right, 1 top->bottom, 2 center out, 3 random, 4 diagonal */
+uniform float force = 1.0;        /* shatter: how far the shards fly */
+uniform float spin = 1.0;         /* shatter: shard tumbling */
+uniform float gravity = 0.5;
+uniform float2 origin = {0.5, 0.5}; /* shatter impact point (uv) */
+uniform float depth_push = 0.5;   /* shards / tiles come toward the camera */
+uniform float fold_angle = 1.5;   /* origami / letter max fold (radians) */
+uniform float axis = 0.0;         /* flip tiles / blinds: 0 = around Y, 1 = around X */
+uniform float lift = 0.3;         /* flip tiles pop toward the camera while turning */
+uniform float gap = 0.0;          /* shrink pieces to show seams */
+uniform float back_mode = 0.0;    /* 0 = mirrored source, 1 = image2, 2 = solid color */
+uniform float4 back_color = {0.1, 0.1, 0.12, 1.0};
+uniform float fade = 0.0;         /* shatter: shards fade out at the end */
+uniform float cam_dist = 1300.0;
+
+uniform float3 light_dir = {0.4, -0.5, -0.75};
+uniform float ambient = 0.45;
+uniform float diffuse = 0.7;
+uniform float specular = 0.35;
+uniform float lighting = 1.0;
+uniform float edge_glow = 0.0;
+uniform float4 edge_color = {1.0, 0.8, 0.4, 1.0};
+
+sampler_state lin {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+struct MeshIn {
+	float4 pos : POSITION;
+	float4 nrm : NORMAL;
+	float2 uv  : TEXCOORD0;
+	float4 t1  : TEXCOORD1;
+};
+
+struct MeshOut {
+	float4 pos   : POSITION;
+	float2 uv    : TEXCOORD0;
+	float3 cpos  : TEXCOORD1;
+	float3 nrm   : TEXCOORD2;
+	float4 extra : TEXCOORD3; /* x = piece alpha, y = local u, z = local v, w = facing (1 front, 0 back) */
+};
+
+#define PI 3.14159265
+
+float3 rot_axis(float3 p, float3 a, float ang)
+{
+	float c = cos(ang), s = sin(ang);
+	return p * c + cross(a, p) * s + a * dot(a, p) * (1.0 - c);
+}
+
+/* piece start delay in 0..1 */
+float delay_of(float2 c, float r)
+{
+	float k;
+	if (order == 0)
+		k = c.x;
+	else if (order == 1)
+		k = c.y;
+	else if (order == 2)
+		k = saturate(length((c - origin) * float2(size.x / size.y, 1.0)) / 1.1);
+	else if (order == 3)
+		k = r;
+	else
+		k = (c.x + c.y) * 0.5;
+	return k;
+}
+
+/* local progress of a piece: the whole animation fits in progress 0..1 */
+float local_t(float2 c, float r)
+{
+	float d = delay_of(c, r) * spread;
+	return saturate((progress - d) / max(1.0 - spread, 1e-3));
+}
+
+float smooth01(float x)
+{
+	return x * x * (3.0 - 2.0 * x);
+}
+
+MeshOut VSFold(MeshIn v_in)
+{
+	MeshOut o;
+	float2 uv = v_in.pos.xy;
+	float2 c = v_in.t1.xy;
+	float3 rnd = v_in.nrm.xyz;
+	float2 cell = 1.0 / grid;
+	float alpha = 1.0;
+	float side = 0.0;
+	float3 n = float3(0.0, 0.0, -1.0);
+
+	/* piece local position (pixels), centered on the piece */
+	float2 lp = (uv - c) * (1.0 - gap);
+	float3 p = float3((c - 0.5) * size, 0.0);
+	float3 q = float3(lp * size, 0.0);
+	float2 luv = saturate((uv - c) / cell + 0.5);
+
+	if (mode == 0) {
+		/* shatter: shards fly away from the impact point and tumble */
+		float t = local_t(c, rnd.x);
+		float2 dir2 = (c - origin) * float2(size.x / size.y, 1.0);
+		float dl = length(dir2);
+		float2 dir = dl > 1e-4 ? dir2 / dl : float2(rnd.y - 0.5, rnd.z - 0.5);
+		float te = t * t * (1.6 - 0.6 * t); /* fast start, eases out */
+		float sp = (0.6 + 0.8 * rnd.y) * force;
+		p.xy += dir * te * sp * size.y * (0.18 + 0.08 / (dl + 0.3));
+		p.y += gravity * t * t * size.y * 0.5;
+		p.z -= te * depth_push * size.y * (0.15 + 0.35 * rnd.z);
+		float3 ax = normalize(rnd * 2.0 - 1.0 + float3(0.0, 0.0, 0.01));
+		float ang = t * spin * (2.0 + rnd.x * 6.0);
+		q = rot_axis(q, ax, ang);
+		n = rot_axis(n, ax, ang);
+		alpha = 1.0 - fade * smoothstep(0.6, 1.0, t);
+	} else if (mode == 1) {
+		/* origami: strips (columns) fold like an accordion, the whole sheet stays connected */
+		float t = smooth01(local_t(float2(0.5, 0.5), 0.0));
+		float a = fold_angle * t;
+		float cols = grid.x;
+		float i = v_in.t1.z;
+		float w = size.x / cols;
+		float lx = (uv.x - c.x) * size.x + w * 0.5; /* 0..w inside the strip */
+		float odd = fmod(i, 2.0);
+		float ca = cos(a), sa = sin(a);
+		float total = cols * w * ca;
+		float x0 = i * w * ca - total * 0.5;
+		float z = odd > 0.5 ? (w - lx) * sa : lx * sa;
+		p = float3(x0 + lx * ca, (uv.y - 0.5) * size.y, -z * depth_push * 2.0);
+		q = float3(0.0, 0.0, 0.0);
+		n = odd > 0.5 ? float3(sa, 0.0, -ca) : float3(-sa, 0.0, -ca);
+		luv = float2(lx / w, uv.y);
+	} else if (mode == 2 || mode == 3) {
+		/* flip tiles / blinds: each piece turns 180 degrees around its own axis */
+		float t = smooth01(local_t(c, rnd.x));
+		float ang = t * PI;
+		float3 ax = axis > 0.5 ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
+		q = rot_axis(q, ax, ang);
+		n = rot_axis(n, ax, ang);
+		p.z -= sin(t * PI) * lift * (mode == 2 ? size.y * 0.25 : size.y * 0.05);
+	} else if (mode == 4) {
+		/* letter fold: three horizontal panels, top and bottom fold over the middle */
+		float t = smooth01(local_t(float2(0.5, 0.5), 0.0));
+		float j = v_in.t1.w;
+		float h = size.y / 3.0;
+		float ly = (uv.y - c.y) * size.y; /* -h/2..h/2 */
+		p = float3((uv.x - 0.5) * size.x, 0.0, 0.0);
+		q = float3(0.0, 0.0, 0.0);
+		if (j < 0.5) {
+			/* top panel hinges on y = -h/2 (its bottom edge); 90 degrees on the slider = folded flat */
+			float a = -min(fold_angle * 2.0, 3.10) * t;
+			float r = h * 0.5 - ly; /* distance from hinge */
+			p.y = -h * 0.5 - r * cos(a);
+			p.z = r * sin(a) * 1.02;
+			n = float3(0.0, -sin(a), -cos(a));
+		} else if (j > 1.5) {
+			float a = -min(fold_angle * 2.0, 3.06) * smooth01(saturate(t * 1.15 - 0.15));
+			float r = ly + h * 0.5;
+			p.y = h * 0.5 + r * cos(a);
+			p.z = r * sin(a) * 1.04;
+			n = float3(0.0, sin(a), -cos(a));
+		} else {
+			p.y = ly;
+		}
+		p.z *= depth_push * 2.0;
+	} else {
+		/* cube tiles: each tile is a cube that rolls 90 degrees; pos.z = 1 marks the side
+		 * face that rolls into view (it carries the back image, so the roll ends on it) */
+		float t = smooth01(local_t(c, rnd.x));
+		float ang = t * PI * 0.5;
+		bool ay = axis > 0.5;
+		float3 ax = ay ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
+		float half_w = (ay ? cell.y * size.y : cell.x * size.x) * 0.5 * (1.0 - gap);
+		float3 qc;
+		if (v_in.pos.z > 0.5) {
+			qc = ay ? float3(q.x, -half_w, -q.y) : float3(half_w, q.y, q.x);
+			n = ay ? float3(0.0, -1.0, 0.0) : float3(1.0, 0.0, 0.0);
+			side = 1.0;
+		} else {
+			qc = float3(q.xy, -half_w);
+		}
+		/* qc is relative to the cube center, which sits half a tile behind the screen plane */
+		q = rot_axis(qc, ax, ang) + float3(0.0, 0.0, half_w);
+		n = rot_axis(n, ax, ang);
+		p.z -= sin(t * PI) * lift * size.y * 0.1;
+	}
+
+	float3 w = mul(float4(p + q, 1.0), Model).xyz;
+	float3 cp = mul(float4(w, 1.0), ViewRot).xyz;
+	float3 cn = mul(float4(mul(float4(n, 0.0), Model).xyz, 0.0), ViewRot).xyz;
+	float3 V = float3(0.0, 0.0, -cam_dist) - cp;
+	o.cpos = cp;
+	o.nrm = cn;
+	o.uv = uv;
+	o.extra = float4(alpha, luv, (dot(cn, V) > 0.0 && side < 0.5) ? 1.0 : 0.0);
+	o.pos = mul(float4(cp, 1.0), ViewProj);
+	return o;
+}
+
+float4 PSFold(MeshOut v_in) : TARGET
+{
+	bool front = v_in.extra.w > 0.5;
+	float4 c;
+	if (front || mode == 0) {
+		c = image.Sample(lin, v_in.uv);
+	} else if (back_mode < 0.5) {
+		/* the back shows the source mirrored, like printed through paper (cube sides: as is) */
+		c = image.Sample(lin, v_in.uv);
+		if (mode != 5)
+			c.rgb *= 0.8;
+	} else if (back_mode < 1.5) {
+		c = image2.Sample(lin, v_in.uv);
+	} else {
+		c = back_color;
+		c.rgb *= c.a;
+	}
+
+	float3 n = normalize(v_in.nrm);
+	float3 V = normalize(float3(0.0, 0.0, -cam_dist) - v_in.cpos);
+	if (dot(n, V) < 0.0)
+		n = -n;
+	float3 L = normalize(light_dir);
+	float df = max(dot(n, L), 0.0);
+	float sp = pow(max(dot(n, normalize(L + V)), 0.0), 32.0) * specular;
+	float shade = lerp(1.0, ambient + diffuse * df, lighting);
+	c.rgb = c.rgb * shade + sp * c.a * lighting;
+
+	/* glowing piece edges */
+	float2 e = min(v_in.extra.yz, 1.0 - v_in.extra.yz);
+	float edge = 1.0 - saturate(min(e.x, e.y) * 40.0);
+	if (mode == 0)
+		edge = 0.0;
+	c.rgb += edge_color.rgb * edge * edge_glow * c.a;
+	return c * v_in.extra.x;
+}
+
+/* shards: glow from the triangle edges via barycentric-free screen derivative trick */
+float4 PSShard(MeshOut v_in) : TARGET
+{
+	float4 c = image.Sample(lin, v_in.uv);
+	float3 n = normalize(v_in.nrm);
+	float3 V = normalize(float3(0.0, 0.0, -cam_dist) - v_in.cpos);
+	if (dot(n, V) < 0.0)
+		n = -n;
+	float3 L = normalize(light_dir);
+	float df = max(dot(n, L), 0.0);
+	float sp = pow(max(dot(n, normalize(L + V)), 0.0), 48.0) * specular * 2.0;
+	float shade = lerp(1.0, ambient + diffuse * df, lighting);
+	c.rgb = c.rgb * shade + sp * c.a * lighting;
+	return c * v_in.extra.x;
+}
+
+VertData VSDefault(VertData v_in)
+{
+	VertData o;
+	o.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	o.uv = v_in.uv;
+	return o;
+}
+
+float4 PSBack(VertData v_in) : TARGET
+{
+	return image2.Sample(lin, v_in.uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSFold(v_in);
+		pixel_shader  = PSFold(v_in);
+	}
+}
+
+technique Shard
+{
+	pass
+	{
+		vertex_shader = VSFold(v_in);
+		pixel_shader  = PSShard(v_in);
+	}
+}
+
+technique Back
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBack(v_in);
+	}
+}

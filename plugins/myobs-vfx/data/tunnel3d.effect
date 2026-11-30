@@ -1,0 +1,245 @@
+/*
+ * myobs VFX Tunnel / Kaleido 3D: full-screen 3D spaces made from the source:
+ *  0 round tunnel, 1 square corridor, 2 3D kaleidoscope (layered, flying through),
+ *  3 vortex, 4 cube grid fly-through (ray marched), 5 infinite mirror (nested frames)
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform int mode = 0;
+uniform float aspect = 1.7777;
+uniform float2 center = {0.0, 0.0};
+uniform float travel = 0.0;   /* distance flown */
+uniform float angle = 0.0;    /* camera roll, radians */
+uniform float time = 0.0;
+uniform float repeat_u = 2.0;
+uniform float repeat_v = 1.0;
+uniform float twist = 0.0;
+uniform float segments = 6.0;
+uniform float zoom = 1.0;
+uniform float fog = 0.5;
+uniform float4 fog_color = {0.0, 0.0, 0.0, 1.0};
+uniform float4 tint = {1.0, 1.0, 1.0, 1.0};
+uniform float glow = 0.0;
+uniform float cube_size = 0.6;
+uniform float swirl = 1.0;
+uniform float shrink = 0.7;
+uniform float pulse = 0.0;
+uniform float sway = 0.3;
+uniform float hole = 0.0;
+
+sampler_state lin {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+#define PI 3.14159265
+
+VertData VSDefault(VertData v_in)
+{
+	VertData o;
+	o.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	o.uv = v_in.uv;
+	return o;
+}
+
+float mirror1(float x)
+{
+	return 1.0 - abs(1.0 - frac(x * 0.5) * 2.0);
+}
+
+float2 mirror2(float2 p)
+{
+	return float2(mirror1(p.x), mirror1(p.y));
+}
+
+float3 tex(float2 uv)
+{
+	float4 c = image.Sample(lin, uv);
+	return c.rgb + fog_color.rgb * (1.0 - c.a) * 0.0;
+}
+
+float2 rot(float2 p, float a)
+{
+	float c = cos(a), s = sin(a);
+	return float2(p.x * c - p.y * s, p.x * s + p.y * c);
+}
+
+float3 apply_fog(float3 c, float dist)
+{
+	float f = exp(-dist * fog);
+	return lerp(fog_color.rgb, c, f);
+}
+
+float3 tunnel_round(float2 p)
+{
+	float r = length(p);
+	float a = atan2(p.y, p.x);
+	float depth = 1.0 / max(r, 1e-3);
+	float u = a / (2.0 * PI) * repeat_u + depth * twist * 0.1;
+	float v = depth * repeat_v * 0.25 + travel;
+	float3 c = tex(mirror2(float2(u, v)));
+	return apply_fog(c, depth * 0.25) * (1.0 + glow * exp(-r * 4.0));
+}
+
+float3 tunnel_square(float2 p)
+{
+	float ax = abs(p.x), ay = abs(p.y);
+	float r = max(ax, ay);
+	float depth = 1.0 / max(r, 1e-3);
+	float w = ax > ay ? p.y / ax : p.x / ay; /* -1..1 across the wall */
+	float side = ax > ay ? (p.x > 0.0 ? 0.0 : 1.0) : (p.y > 0.0 ? 2.0 : 3.0);
+	float u = (w * 0.5 + 0.5) * repeat_u * 0.5 + side * 0.0 + depth * twist * 0.05;
+	float v = depth * repeat_v * 0.25 + travel;
+	float3 c = tex(mirror2(float2(u, v)));
+	/* darker corners, like a lit corridor */
+	float edge = 1.0 - pow(abs(w), 8.0) * 0.5;
+	return apply_fog(c * edge, depth * 0.25);
+}
+
+float3 kaleido_layer(float2 p, float scale, float spin)
+{
+	float r = length(p);
+	float a = atan2(p.y, p.x) + spin;
+	float seg = 2.0 * PI / max(segments, 1.0);
+	a = abs(fmod(a + 100.0 * seg, seg) - seg * 0.5);
+	float2 q = float2(cos(a), sin(a)) * r * scale;
+	return tex(mirror2(q * 0.8 + 0.5));
+}
+
+float3 kaleido(float2 p)
+{
+	/* three layers rushing toward the camera, cross faded */
+	float3 acc = float3(0.0, 0.0, 0.0);
+	float wsum = 0.0;
+	for (int i = 0; i < 3; i++) {
+		float ph = frac(travel * 0.25 + (float)i / 3.0);
+		float s = exp2(3.0 * (1.0 - ph)) * 0.25 / zoom;
+		float w = sin(ph * PI);
+		acc += kaleido_layer(p, s, (float)i * 0.7 + twist * ph) * w;
+		wsum += w;
+	}
+	return acc / max(wsum, 1e-3) * (1.0 + glow * exp(-length(p) * 3.0));
+}
+
+float3 vortex(float2 p)
+{
+	float r = length(p);
+	float a = atan2(p.y, p.x);
+	a += swirl / max(r + 0.05, 0.05) * 0.3 + travel * 0.5;
+	float rr = pow(r, 0.6 + 0.4 * shrink) / zoom;
+	float2 q = float2(cos(a), sin(a)) * rr;
+	float3 c = tex(mirror2(q * 0.7 + 0.5));
+	float fall = saturate(r * 3.0);
+	return lerp(fog_color.rgb, c, lerp(1.0, fall, fog)) * (1.0 + glow * (1.0 - fall));
+}
+
+float box_sd(float3 p, float b)
+{
+	float3 q = abs(frac(p) - 0.5) - b;
+	return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
+}
+
+float3 cubes(float2 p)
+{
+	float b = cube_size * 0.5 * (1.0 + pulse * 0.15);
+	/* the camera flies along the empty corridor between the cubes and never enters one */
+	float lane = max(0.5 - b - 0.06, 0.0) * saturate(sway);
+	float3 ro = float3(sin(time * 0.3) * lane, cos(time * 0.23) * lane * 0.8, travel);
+	float3 rd = normalize(float3(p * (1.0 / zoom), 1.0));
+	rd.xz = rot(rd.xz, sin(time * 0.17) * sway * 0.5);
+	float t = 0.0;
+	bool hit = false;
+	float3 pos = ro;
+	for (int i = 0; i < 72; i++) {
+		pos = ro + rd * t;
+		float d = box_sd(pos, b);
+		if (d < 0.001) {
+			hit = true;
+			break;
+		}
+		t += d * 0.9;
+		if (t > 24.0)
+			break;
+	}
+	if (!hit)
+		return fog_color.rgb;
+	float3 q = frac(pos) - 0.5;
+	float3 aq = abs(q);
+	float2 fuv;
+	float3 n;
+	if (aq.x > aq.y && aq.x > aq.z) {
+		fuv = q.zy;
+		n = float3(sign(q.x), 0.0, 0.0);
+	} else if (aq.y > aq.z) {
+		fuv = q.xz;
+		n = float3(0.0, sign(q.y), 0.0);
+	} else {
+		fuv = q.xy;
+		n = float3(0.0, 0.0, sign(q.z));
+	}
+	fuv = fuv / (2.0 * b) + 0.5;
+	float3 c = tex(saturate(fuv));
+	float l = 0.45 + 0.55 * abs(dot(n, normalize(float3(0.3, -0.6, -0.7))));
+	float rim = pow(saturate(max(abs(fuv.x - 0.5), abs(fuv.y - 0.5)) * 2.0), 12.0) * glow;
+	return apply_fog(c * l + tint.rgb * rim, t * 0.12);
+}
+
+float3 mirror_room(float2 p)
+{
+	/* nested copies of the frame, zooming forever */
+	float2 a = float2(aspect, 1.0) * 0.5 * zoom;
+	float s = clamp(shrink, 0.3, 0.95);
+	float m = max(abs(p.x) / a.x, abs(p.y) / a.y);
+	float z = frac(travel * 0.25);
+	float lev = floor(log(max(m, 1e-4)) / log(s) + z);
+	float sc = pow(s, lev - z);
+	float2 q = p / sc;
+	float2 uv = q / (2.0 * a) + 0.5;
+	float3 c = tex(saturate(uv));
+	/* frame border between levels */
+	float mm = max(abs(q.x) / a.x, abs(q.y) / a.y);
+	float frame = smoothstep(0.96, 1.0, mm) * glow;
+	float shade = pow(0.85, max(lev, 0.0));
+	return apply_fog(c * shade + tint.rgb * frame, max(lev, 0.0) * 0.3);
+}
+
+float4 PSTunnel(VertData v_in) : TARGET
+{
+	float2 p = (v_in.uv - 0.5) * float2(aspect, 1.0) - center;
+	p = rot(p, angle);
+	p *= 1.0 - pulse * 0.08;
+	float3 c;
+	if (mode == 0)
+		c = tunnel_round(p / zoom);
+	else if (mode == 1)
+		c = tunnel_square(p / zoom);
+	else if (mode == 2)
+		c = kaleido(p);
+	else if (mode == 3)
+		c = vortex(p);
+	else if (mode == 4)
+		c = cubes(p);
+	else
+		c = mirror_room(p);
+	c *= tint.rgb;
+	float a = 1.0;
+	if (hole > 0.0 && mode <= 3)
+		a = smoothstep(hole * 0.5, hole * 0.5 + 0.05, length(p));
+	return float4(c * a, a);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSTunnel(v_in);
+	}
+}
