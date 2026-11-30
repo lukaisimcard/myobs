@@ -167,6 +167,10 @@ See `myobs/ROADMAP.md` for the full list of ideas and their status.
 - **Categories** (MyobsCategories.cpp): Add Filter menu with search, Recently used and submenus (AI, VFX and Motion, Retro / NTSC,
   Color and Looks, Keying and Masks, Blur and Sharpen, Webcam, Transform and Crop, Audio, Other); Add Source list grouped with
   search; Ctrl+K Add Filter / Add Source entries.
+- **AI Detect** (myobs-ai, improves on obs-detect): EdgeYOLO 80 classes (Apache-2.0), YuNet faces (MIT), custom ONNX; own SORT
+  tracker; multi-class with presets; boxes/labels/IDs/trails/count; masks (blur, pixelate, solid, transparent, sticker,
+  invert, binary, precise person); follow cam; 4 zones with triggers (scene, source, record, clip, signal); live JSON,
+  proc get_detections and a detections signal. About 25-34 ms per detect on an RTX 3060 Ti, faces 12 ms.
 - **Control docks** (frontend/myobs): Downstream Keyer (overlay scenes on air over every scene, show/hide hotkeys, fade),
   Scene Notes (rich text per scene), Auto Scene Switcher (rules: window, idle, time, audio level, media end).
 - **More docks and tools** (frontend/myobs): Quick Access (search every source, properties/filters/interact, favourites),
