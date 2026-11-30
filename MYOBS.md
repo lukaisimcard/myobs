@@ -56,6 +56,9 @@ git merge upstream/master
 |---|---|---|
 | `cmake/windows/architecture.cmake` | Pass toolset and VS instance to the 32-bit helper sub-build | Lets it use the portable VS Build Tools in `tools\vs` |
 | `.gitignore` | Allow `myobs/` and `MYOBS.md` | Track myobs files |
+| `frontend/widgets/OBSBasic.cpp` | Title bar shows `myobs (OBS <version>)` | Own name, OBS version kept for bug reports |
+| `frontend/widgets/OBSBasic_SysTray.cpp` | Tray tooltip and notifications say `myobs` | Own name |
+| `frontend/cmake/windows/obs.rc.in` | Exe FileDescription and ProductName are `myobs` | Own name in Task Manager and file properties |
 
 ## History
 
