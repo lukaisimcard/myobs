@@ -5,7 +5,7 @@ OBS_MODULE_USE_DEFAULT_LOCALE("myobs-filters", "en-US")
 
 MODULE_EXPORT const char *obs_module_description(void)
 {
-	return "myobs filters (upscaling, webcam enhance, looks, shape masks, key light)";
+	return "myobs filters (upscaling, webcam enhance, looks, shape masks, key light, auto level audio)";
 }
 
 extern struct obs_source_info myobs_upscale_filter;
@@ -16,6 +16,7 @@ extern struct obs_source_info myobs_keylight_filter;
 extern struct obs_source_info myobs_motionblur_filter;
 extern struct obs_source_info myobs_greenscreen_filter;
 extern struct obs_source_info myobs_particles_source;
+extern struct obs_source_info myobs_autolevel_filter;
 
 bool obs_module_load(void)
 {
@@ -27,5 +28,6 @@ bool obs_module_load(void)
 	obs_register_source(&myobs_motionblur_filter);
 	obs_register_source(&myobs_greenscreen_filter);
 	obs_register_source(&myobs_particles_source);
+	obs_register_source(&myobs_autolevel_filter);
 	return true;
 }

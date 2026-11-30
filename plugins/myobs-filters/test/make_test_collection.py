@@ -8,11 +8,15 @@ Canvas 1920x1080 split in a 4x3 grid of 480x360 cells:
   original    | Looks (cinematic, split) | Webcam Enhance (low light) | Shape (hexagon)
   Key light   | Upscale 4x (edge)        | Green screen + light wrap  | Green screen matte
   Confetti    | Sparks + motion trails   | Hearts                     | Snow + motion blur
+Plus a looping quiet tone ("QuietMic", about -34 LUFS) with Auto Level (log on): the log shows
+'[myobs Auto Level]' lines with the measured level and a gain near +18 dB.
 """
 import json
 import math
 import os
 import uuid
+import wave
+import struct
 
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -80,6 +84,21 @@ def make_images():
             px[x, y] = (int(250 - 80 * t), int(150 - 100 * t), int(60 + 90 * t))
     bg.save(os.path.join(OUT_DIR, "sunset.png"))
 
+    # quiet "speech": 1 kHz + 300 Hz with a 3 Hz syllable envelope, peak 0.04 (about -34 LUFS stereo)
+    rate = 48000
+    with wave.open(os.path.join(OUT_DIR, "quiet_mic.wav"), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        frames = bytearray()
+        for n in range(rate * 4):
+            t = n / rate
+            env = 0.6 + 0.4 * math.sin(2 * math.pi * 3 * t)
+            v = 0.04 * env * (0.7 * math.sin(2 * math.pi * 1000 * t) + 0.3 * math.sin(2 * math.pi * 300 * t))
+            s = int(v * 32767)
+            frames += struct.pack("<hh", s, s)
+        wf.writeframes(bytes(frames))
+
 
 def source(name, sid, settings, filters=()):
     return {
@@ -141,7 +160,10 @@ def main():
 
     # each cell is a list of sources stacked bottom to top
     cells = [
-        [source("Original", "image_source", img(portrait))],
+        [source("Original", "image_source", img(portrait)),
+         source("QuietMic", "ffmpeg_source",
+                {"local_file": os.path.join(OUT_DIR, "quiet_mic.wav"), "looping": True, "is_local_file": True},
+                [("AutoLevel", "myobs_autolevel_filter", {"log": True})])],
         [source("Looks", "image_source", img(portrait),
                 [("Looks", "myobs_looks_filter", {"look": 0, "split": True, "split_pos": 50.0})])],
         [source("Enhance", "image_source", img(portrait),
