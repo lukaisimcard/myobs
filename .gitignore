@@ -33,6 +33,11 @@
 !INSTALL
 !README.rst
 
+# myobs additions
+!/myobs
+!/MYOBS.md
+/myobs/**/__pycache__/
+
 # Exclude lock files
 *.lock.json
 
