@@ -31,15 +31,15 @@ enum fold_play {
 
 static const struct vfx3d_preset fold_presets[] = {
 	{"Fold.P.Shatter", "mode=0;pieces=14;play=0;duration=1.6;hold=1.2;force=100;spin=100;gravity=50;spread=25;order=2;pitch=0"},
-	{"Fold.P.Explode", "mode=0;pieces=22;play=0;duration=1.2;hold=0.8;force=180;spin=160;gravity=0;depth_push=120;spread=10;order=2;fade=100"},
+	{"Fold.P.Explode", "mode=0;pieces=22;play=0;duration=1.0;hold=0.3;force=150;spin=160;gravity=0;depth_push=120;spread=10;order=2;fade=40"},
 	{"Fold.P.Crumble", "mode=0;pieces=18;play=0;duration=2.0;hold=1.0;force=25;spin=60;gravity=140;spread=60;order=1;fade=60"},
 	{"Fold.P.Origami", "mode=1;pieces=8;play=0;duration=1.8;hold=0.8;fold_angle=55;depth_push=50;pitch=8;yaw=0;light_az=-70;ambient=30;diffuse=110"},
 	{"Fold.P.Flip", "mode=2;pieces=10;play=0;duration=1.6;hold=1.2;spread=55;order=4;lift=40;back=0"},
-	{"Fold.P.FlipRandom", "mode=2;pieces=16;play=0;duration=1.6;hold=1.2;spread=70;order=3;lift=20;axis=1;back=2"},
-	{"Fold.P.Blinds", "mode=3;pieces=12;play=0;duration=1.4;hold=1.0;spread=40;order=1;back=2;lift=40"},
+	{"Fold.P.FlipRandom", "mode=2;pieces=16;play=0;duration=1.6;hold=1.2;spread=70;order=3;lift=20;axis=1;back=0"},
+	{"Fold.P.Blinds", "mode=3;pieces=12;play=0;duration=1.4;hold=1.0;spread=40;order=1;back=0;lift=40"},
 	{"Fold.P.Letter", "mode=4;play=0;duration=1.8;hold=1.0;fold_angle=90;depth_push=50;pitch=20"},
 	{"Fold.P.Cubes", "mode=5;pieces=8;play=0;duration=1.6;hold=1.0;spread=50;order=0;lift=40;back=0"},
-	{"Fold.P.Glow", "mode=2;pieces=12;play=0;duration=1.4;hold=1.0;spread=60;order=2;gap=6;edge_glow=150;back=2;lift=30"},
+	{"Fold.P.Glow", "mode=2;pieces=12;play=0;duration=1.4;hold=1.0;spread=60;order=2;gap=6;edge_glow=150;back=0;lift=30"},
 	{NULL, NULL},
 };
 
@@ -63,7 +63,9 @@ struct fold_gfx {
 
 struct fold3d {
 	obs_source_t *context;
-	gs_texrender_t *tr_in;
+	gs_texrender_t *tr_in, *tr_back;
+	obs_weak_source_t *back_ref;
+	char *back_name;
 	struct fold_gfx gfx;
 	struct fold_look look;
 	struct vfx3d_debug dbg;
@@ -397,8 +399,19 @@ static bool mode_modified(obs_properties_t *props, obs_property_t *p, obs_data_t
 	obs_property_set_visible(obs_properties_get(props, "order"), m != FM_ORIGAMI && m != FM_LETTER);
 	obs_property_set_visible(obs_properties_get(props, "back"), !shat);
 	obs_property_set_visible(obs_properties_get(props, "back_color"), !shat);
+	obs_property_set_visible(obs_properties_get(props, "back_source"), !shat && obs_data_get_int(s, "back") == 1);
 	obs_property_set_visible(obs_properties_get(props, "edge_glow"), !shat);
 	obs_property_set_visible(obs_properties_get(props, "edge_color"), !shat);
+	return true;
+}
+
+static bool add_source_name(void *data, obs_source_t *src)
+{
+	if (obs_source_get_output_flags(src) & OBS_SOURCE_VIDEO) {
+		const char *n = obs_source_get_name(src);
+		if (n && *n)
+			obs_property_list_add_string(data, n, n);
+	}
 	return true;
 }
 
@@ -440,9 +453,16 @@ static void add_look_props(obs_properties_t *props, bool transition)
 	if (!transition) {
 		p = obs_properties_add_list(g, "back", obs_module_text("Fold.Back"), OBS_COMBO_TYPE_LIST,
 					    OBS_COMBO_FORMAT_INT);
-		obs_property_list_add_int(p, obs_module_text("Fold.Back.Mirror"), 0);
+		obs_property_list_add_int(p, obs_module_text("Fold.Back.Picture"), 0);
 		obs_property_list_add_int(p, obs_module_text("Fold.Back.Color"), 2);
+		obs_property_list_add_int(p, obs_module_text("Fold.Back.Source"), 1);
+		obs_property_set_modified_callback(p, mode_modified);
 		obs_properties_add_color_alpha(g, "back_color", obs_module_text("Fold.BackColor"));
+		p = obs_properties_add_list(g, "back_source", obs_module_text("Fold.BackSource"), OBS_COMBO_TYPE_LIST,
+					    OBS_COMBO_FORMAT_STRING);
+		obs_property_list_add_string(p, "", "");
+		obs_enum_sources(add_source_name, p);
+		obs_enum_scenes(add_source_name, p);
 	}
 	obs_properties_add_group(props, "g_pieces", obs_module_text("Fold.GroupPieces"), OBS_GROUP_NORMAL, g);
 
@@ -518,6 +538,18 @@ static void fold_update(void *data, obs_data_t *s)
 	f->anim_speed = pct(s, "anim_speed");
 	f->ar_trigger = pct(s, "ar_trigger");
 	f->ar_progress = pct(s, "ar_progress");
+	const char *bn = obs_data_get_string(s, "back_source");
+	if (!f->back_name || strcmp(f->back_name, bn) != 0) {
+		bfree(f->back_name);
+		f->back_name = bstrdup(bn);
+		obs_weak_source_release(f->back_ref);
+		f->back_ref = NULL;
+		obs_source_t *src = *bn ? obs_get_source_by_name(bn) : NULL;
+		if (src) {
+			f->back_ref = obs_source_get_weak_source(src);
+			obs_source_release(src);
+		}
+	}
 	vfx_audio_update(&f->audio, s);
 }
 
@@ -528,9 +560,12 @@ static void fold_destroy(void *data)
 	vfx_audio_free(&f->audio);
 	obs_enter_graphics();
 	gs_texrender_destroy(f->tr_in);
+	gs_texrender_destroy(f->tr_back);
 	gfx_free(&f->gfx);
 	vfx3d_debug_free(&f->dbg);
 	obs_leave_graphics();
+	obs_weak_source_release(f->back_ref);
+	bfree(f->back_name);
 	bfree(f);
 }
 
@@ -554,6 +589,7 @@ static void *fold_create(obs_data_t *settings, obs_source_t *context)
 	vfx3d_debug_init(&f->dbg);
 	obs_enter_graphics();
 	f->tr_in = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	f->tr_back = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	const bool ok = gfx_init(&f->gfx);
 	obs_leave_graphics();
 	if (!ok) {
@@ -630,6 +666,36 @@ static void fold_tick(void *data, float seconds)
 	f->progress = p < 0.0f ? 0.0f : (p > 1.0f ? 1.0f : p);
 }
 
+/* the "another source" back side, scaled to the filter size */
+static gs_texture_t *render_back(struct fold3d *f)
+{
+	if (f->look.back != 1 || !f->back_ref)
+		return NULL;
+	obs_source_t *src = obs_weak_source_get_source(f->back_ref);
+	if (!src)
+		return NULL;
+	gs_texture_t *tex = NULL;
+	const uint32_t w = obs_source_get_width(src), h = obs_source_get_height(src);
+	obs_source_t *parent = obs_filter_get_parent(f->context);
+	if (w && h && src != parent) {
+		gs_texrender_reset(f->tr_back);
+		if (gs_texrender_begin(f->tr_back, f->cx, f->cy)) {
+			struct vec4 clear;
+			vec4_zero(&clear);
+			gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+			gs_ortho(0.0f, (float)w, 0.0f, (float)h, -100.0f, 100.0f);
+			gs_blend_state_push();
+			gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+			obs_source_video_render(src);
+			gs_blend_state_pop();
+			gs_texrender_end(f->tr_back);
+			tex = gs_texrender_get_texture(f->tr_back);
+		}
+	}
+	obs_source_release(src);
+	return tex;
+}
+
 static void fold_render(void *data, gs_effect_t *effect)
 {
 	UNUSED_PARAMETER(effect);
@@ -640,7 +706,8 @@ static void fold_render(void *data, gs_effect_t *effect)
 	}
 	vfx3d_debug_begin(&f->dbg);
 	gs_texture_t *tex = vfx_render_input(f->context, f->tr_in, f->cx, f->cy);
-	gs_texture_t *out = tex ? fold_draw(&f->gfx, &f->look, tex, NULL, false, f->progress, f->t, f->cx, f->cy)
+	gs_texture_t *back = tex ? render_back(f) : NULL;
+	gs_texture_t *out = tex ? fold_draw(&f->gfx, &f->look, tex, back, false, f->progress, f->t, f->cx, f->cy)
 				: NULL;
 	if (out)
 		vfx_draw_texture(out, f->cx, f->cy);
@@ -728,6 +795,7 @@ struct fold_tr {
 	obs_source_t *source;
 	struct fold_gfx gfx;
 	struct fold_look look;
+	struct vfx3d_debug dbg;
 	bool reverse;
 	float t;
 };
@@ -750,6 +818,7 @@ static void fold_tr_destroy(void *data)
 	struct fold_tr *f = data;
 	obs_enter_graphics();
 	gfx_free(&f->gfx);
+	vfx3d_debug_free(&f->dbg);
 	obs_leave_graphics();
 	bfree(f);
 }
@@ -758,6 +827,7 @@ static void *fold_tr_create(obs_data_t *settings, obs_source_t *source)
 {
 	struct fold_tr *f = bzalloc(sizeof(*f));
 	f->source = source;
+	vfx3d_debug_init(&f->dbg);
 	obs_enter_graphics();
 	const bool ok = gfx_init(&f->gfx);
 	obs_leave_graphics();
@@ -776,6 +846,9 @@ static void fold_tr_callback(void *data, gs_texture_t *a, gs_texture_t *b, float
 	/* tiles show the new scene on their back, the others reveal it behind the pieces */
 	const bool tiles = l.mode == FM_FLIP || l.mode == FM_BLINDS || l.mode == FM_CUBES;
 	l.back = 1;
+	/* test hook clock: transition progress 0..1 maps to 0..10 s for MYOBS_VFX3D_TIMES */
+	f->dbg.t = t * 10.0f;
+	vfx3d_debug_begin(&f->dbg);
 	gs_texture_t *out;
 	if (f->reverse && !tiles) {
 		/* pieces fly in and assemble the new scene over the old one */
@@ -787,6 +860,7 @@ static void fold_tr_callback(void *data, gs_texture_t *a, gs_texture_t *b, float
 		gs_ortho(0.0f, (float)cx, 0.0f, (float)cy, -100.0f, 100.0f);
 		vfx_draw_texture(out, cx, cy);
 	}
+	vfx3d_debug_end(&f->dbg, f->source, out, cx, cy);
 }
 
 static void fold_tr_render(void *data, gs_effect_t *effect)

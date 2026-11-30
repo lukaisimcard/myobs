@@ -229,8 +229,8 @@ static void set_params(struct shapes3d *f, float D, bool refl)
 	view.t.y = f->pos_y * (float)f->cy;
 
 	float curl = f->curl;
-	if (f->curl_auto > 0.0f)
-		curl = 0.5f - 0.5f * cosf(f->t * f->curl_auto / 60.0f * 2.0f * (float)M_PI * 6.0f);
+	if (f->curl_auto > 0.0f) /* curl_auto = page turns per minute; never roll the page off completely */
+		curl = 0.08f + 0.62f * (0.5f - 0.5f * cosf(f->t * f->curl_auto / 60.0f * 2.0f * (float)M_PI));
 
 	const float el = VFX_RAD(f->light_el), az = VFX_RAD(f->light_az);
 	/* light direction (toward the light) in camera space: y down, -z toward the camera */

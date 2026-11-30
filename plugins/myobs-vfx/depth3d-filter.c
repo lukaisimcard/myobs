@@ -513,6 +513,9 @@ static void depth_render(void *data, gs_effect_t *effect)
 		struct vfx3d_mesh *m = ensure_mesh(f);
 		if (m->vb)
 			sync_depth(f, m, tex, dtex);
+	} else {
+		/* no mesh mode: no read back at all, and drop stale samples */
+		f->stage_ready[0] = f->stage_ready[1] = false;
 	}
 
 	gs_texrender_reset(f->tr_out);

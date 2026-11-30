@@ -33,7 +33,7 @@ uniform float fold_angle = 1.5;   /* origami / letter max fold (radians) */
 uniform float axis = 0.0;         /* flip tiles / blinds: 0 = around Y, 1 = around X */
 uniform float lift = 0.3;         /* flip tiles pop toward the camera while turning */
 uniform float gap = 0.0;          /* shrink pieces to show seams */
-uniform float back_mode = 0.0;    /* 0 = mirrored source, 1 = image2, 2 = solid color */
+uniform float back_mode = 0.0;    /* 0 = the picture (shown the right way round), 1 = image2, 2 = solid color */
 uniform float4 back_color = {0.1, 0.1, 0.12, 1.0};
 uniform float fade = 0.0;         /* shatter: shards fade out at the end */
 uniform float cam_dist = 1300.0;
@@ -70,6 +70,7 @@ struct MeshOut {
 	float3 cpos  : TEXCOORD1;
 	float3 nrm   : TEXCOORD2;
 	float4 extra : TEXCOORD3; /* x = piece alpha, y = local u, z = local v, w = facing (1 front, 0 back) */
+	float2 buv   : TEXCOORD4; /* uv for the back side, un-mirrored so a fully turned piece shows the picture */
 };
 
 #define PI 3.14159265
@@ -221,6 +222,13 @@ MeshOut VSFold(MeshIn v_in)
 	o.cpos = cp;
 	o.nrm = cn;
 	o.uv = uv;
+	o.buv = uv;
+	if (mode == 2 || mode == 3) {
+		if (axis > 0.5)
+			o.buv.y = 2.0 * c.y - uv.y;
+		else
+			o.buv.x = 2.0 * c.x - uv.x;
+	}
 	o.extra = float4(alpha, luv, (dot(cn, V) > 0.0 && side < 0.5) ? 1.0 : 0.0);
 	o.pos = mul(float4(cp, 1.0), ViewProj);
 	return o;
@@ -233,12 +241,12 @@ float4 PSFold(MeshOut v_in) : TARGET
 	if (front || mode == 0) {
 		c = image.Sample(lin, v_in.uv);
 	} else if (back_mode < 0.5) {
-		/* the back shows the source mirrored, like printed through paper (cube sides: as is) */
-		c = image.Sample(lin, v_in.uv);
-		if (mode != 5)
+		/* the picture again; folded paper (origami / letter) shows it a little darker */
+		c = image.Sample(lin, v_in.buv);
+		if (mode == 1 || mode == 4)
 			c.rgb *= 0.8;
 	} else if (back_mode < 1.5) {
-		c = image2.Sample(lin, v_in.uv);
+		c = image2.Sample(lin, v_in.buv);
 	} else {
 		c = back_color;
 		c.rgb *= c.a;
