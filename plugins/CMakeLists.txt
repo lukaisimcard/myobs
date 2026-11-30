@@ -87,6 +87,7 @@ add_core_module(mac-virtualcam PLATFORMS MACOS)
 add_core_module(myobs-filters)
 add_core_module(myobs-tools)
 add_core_module(myobs-vfx)
+add_core_module(myobs-sources)
 add_core_module(nv-filters PLATFORMS WINDOWS)
 
 check_obs_browser()
