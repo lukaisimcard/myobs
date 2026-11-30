@@ -6,6 +6,8 @@ target_sources(
     myobs/MyobsAudioReconnect.cpp
     myobs/MyobsAutoSwitcher.cpp
     myobs/MyobsBackup.cpp
+    myobs/MyobsCategories.cpp
+    myobs/MyobsCategories.hpp
     myobs/MyobsChapters.cpp
     myobs/MyobsChat.cpp
     myobs/MyobsClips.cpp

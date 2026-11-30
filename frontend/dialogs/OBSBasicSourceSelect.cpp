@@ -19,6 +19,7 @@
 #include "OBSApp.hpp"
 #include "OBSBasicSourceSelect.hpp"
 
+#include <myobs/MyobsCategories.hpp>
 #include <utility/ResizeSignaler.hpp>
 #include <utility/ThumbnailManager.hpp>
 #include <utility/ThumbnailView.hpp>
@@ -569,6 +570,7 @@ void OBSBasicSourceSelect::rebuildSourceTypeList()
 	ui->sourceTypeList->insertItem(0, allSources);
 
 	ui->sourceTypeList->setCurrentItem(allSources);
+	myobs::CategorizeSourceTypeList(ui->sourceTypeList, kUnversionedIdRole, kDeprecatedRole); /* myobs */
 	ui->sourceTypeList->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
 }
 

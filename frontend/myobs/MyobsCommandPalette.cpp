@@ -1,6 +1,7 @@
 /* myobs: command palette (Ctrl+K). Fuzzy search over scenes, sources, filters,
  * every menu action and the Settings pages. */
 #include "Myobs.hpp"
+#include "MyobsCategories.hpp"
 
 #include <QDialog>
 #include <QKeyEvent>
@@ -115,6 +116,11 @@ static vector<PaletteEntry> Collect(OBSBasic *main)
 	for (const char *page : pages)
 		out.push_back({T("Myobs.Palette.Settings"), T(page),
 			       [main, page]() { OpenSettingsPage(main, page); }});
+
+	/* add filter / add source by category (MyobsCategories.cpp) */
+	CollectCategoryEntries(main, [&out](const QString &kind, const QString &label, function<void()> run) {
+		out.push_back({kind, label, run});
+	});
 
 	/* every menu entry */
 	for (QAction *a : main->menuBar()->actions())

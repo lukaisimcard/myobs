@@ -20,6 +20,7 @@
 #include <components/VisibilityItemDelegate.hpp>
 #include <components/VisibilityItemWidget.hpp>
 #include <dialogs/NameDialog.hpp>
+#include <myobs/MyobsCategories.hpp>
 #include <utility/display-helpers.hpp>
 #include <utility/item-widget-helpers.hpp>
 #include <widgets/OBSBasic.hpp>
@@ -507,6 +508,7 @@ QMenu *OBSBasicFilters::CreateAddFilterPopupMenu(bool async)
 		foundValues = true;
 	}
 
+	popup = myobs::CategorizeFilterMenu(popup); /* myobs: search, recent, categories */
 	if (!foundValues) {
 		delete popup;
 		popup = nullptr;
