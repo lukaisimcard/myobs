@@ -9,11 +9,33 @@ Several agents share this one working tree and one build folder. Follow these ru
 | vfx-3d | `plugins/myobs-vfx/**` |
 | webcam-upscale | `plugins/myobs-filters/**` |
 | frontend-ux | `frontend/**` (except `frontend/data/themes/Yami_myobs.ovt`), `UI/` none |
+| ntsc | `plugins/myobs-ntsc/**` |
+| sources | `plugins/myobs-sources/**` |
+| control | `plugins/myobs-record/**`, `frontend/myobs/**` (new files only, wiring via feature-myobs.cmake) |
 | coordinator | `MYOBS.md`, `myobs/ROADMAP.md`, `plugins/CMakeLists.txt`, `myobs/scripts/**`, everything else |
 
 Need a change outside your files? Message the coordinator instead of editing it.
 
-## Building and testing
+## Testing while the user has myobs open (preferred, always safe)
+
+```
+python myobs\scripts\private_run.py --name <lane> --collection <lane>-test --wait 15 --shot .cache\<lane>.png --pattern "myobs|error"
+```
+Runs a private copy in `.cache\private\<lane>` with your freshly built plugin DLLs (from
+`build_x64\plugins\<plugin>\RelWithDebInfo`) and obs64.exe. Webcams/capture cards are stripped from the
+copy. It closes only the process it started. Never kill or close any other obs64.exe (the user's).
+Put test collections in `build_x64\rundir\RelWithDebInfo\config\obs-studio\basic\scenes\<lane>-test.json`.
+Use `--env KEY=VAL` for test hooks. Look at the screenshot to check rendering.
+
+Build one target: `myobs\scripts\with_lock.bat myobs\scripts\build_target.bat <target>`. While the user
+runs myobs, the copy into rundir may fail because the DLL is locked. That is fine if your .dll in
+`build_x64\plugins\<plugin>\RelWithDebInfo` is fresh (compile and link succeeded).
+
+New plugin folder: add exactly one line `add_core_module(<plugin>)` after `add_core_module(myobs-vfx)` in
+`plugins/CMakeLists.txt` with an exact-match edit (nothing else), then run
+`myobs\scripts\with_lock.bat myobs\scripts\build_target.bat <plugin>` (cmake reconfigures itself).
+
+## Building and testing (old way, only when the user's myobs is closed)
 
 - Never run `build.bat`, `cmake`, `obs64.exe` or `taskkill obs64` directly. Always go through the lock:
   ```
