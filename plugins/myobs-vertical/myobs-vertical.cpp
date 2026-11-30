@@ -534,6 +534,16 @@ protected:
 	{
 		QWidget::showEvent(e);
 		CreateDisplay();
+		if (display)
+			obs_display_set_enabled(display, true);
+	}
+	void hideEvent(QHideEvent *e) override
+	{
+		QWidget::hideEvent(e);
+		/* a closed or tabbed away dock would still render the whole vertical canvas a
+		 * second time every frame */
+		if (display)
+			obs_display_set_enabled(display, false);
 	}
 	void resizeEvent(QResizeEvent *e) override
 	{
