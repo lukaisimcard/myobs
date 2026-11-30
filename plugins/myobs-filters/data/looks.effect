@@ -14,6 +14,11 @@ uniform float split_enabled;
 uniform float split_pos;
 uniform float line_width;
 
+/* custom .cube LUT (look 100) */
+uniform texture3d lut;
+uniform float3 lut_scale;
+uniform float3 lut_offset;
+
 sampler_state def_sampler {
 	Filter   = Linear;
 	AddressU = Clamp;
@@ -152,6 +157,35 @@ float3 apply_look(float3 c, float2 uv)
 	return saturate(c);
 }
 
+float4 finish(float2 uv, float3 c, float3 graded, float a)
+{
+	if (split_enabled > 0.5) {
+		if (uv.x < split_pos)
+			graded = c;
+		if (abs(uv.x - split_pos) < line_width)
+			return float4(1.0, 1.0, 1.0, 1.0);
+	}
+	return float4(graded * a, a);
+}
+
+float4 PSLooksLUT(VertData v_in) : TARGET
+{
+	float4 px = image.Sample(def_sampler, v_in.uv);
+	float a = px.a;
+	float3 c = a > 0.0001 ? px.rgb / a : float3(0.0, 0.0, 0.0);
+	float3 uvw = saturate(c * lut_scale + lut_offset);
+	float3 graded = lerp(c, saturate(lut.Sample(def_sampler, uvw).rgb), intensity);
+	return finish(v_in.uv, c, graded, a);
+}
+
+float4 PSSplitOnly(VertData v_in) : TARGET
+{
+	float4 px = image.Sample(def_sampler, v_in.uv);
+	float a = px.a;
+	float3 c = a > 0.0001 ? px.rgb / a : float3(0.0, 0.0, 0.0);
+	return finish(v_in.uv, c, c, a);
+}
+
 float4 PSLooks(VertData v_in) : TARGET
 {
 	float4 px = image.Sample(def_sampler, v_in.uv);
@@ -176,5 +210,23 @@ technique Draw
 	{
 		vertex_shader = VSDefault(v_in);
 		pixel_shader  = PSLooks(v_in);
+	}
+}
+
+technique DrawLUT
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSLooksLUT(v_in);
+	}
+}
+
+technique Split
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSSplitOnly(v_in);
 	}
 }
