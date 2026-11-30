@@ -306,6 +306,11 @@ vector<obs_hotkey_id> hotkeyIds;
 
 } // namespace
 
+QImage CaptureImage(obs_source_t *source)
+{
+	return Capture(source);
+}
+
 void InitBetterScreenshot(OBSBasic *main)
 {
 	Ui::OBSBasic *ui = MyobsBridge::ui(main);
