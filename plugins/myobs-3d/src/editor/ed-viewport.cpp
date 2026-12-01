@@ -134,7 +134,12 @@ bool Viewport::event(QEvent *e)
 
 QRectF Viewport::sceneRect() const
 {
-	QRectF full(0, 0, std::max(width(), 1), std::max(height(), 1));
+	return QRectF(0, 0, std::max(width(), 1), std::max(height(), 1));
+}
+
+QRectF Viewport::cameraFrameRect() const
+{
+	QRectF full = sceneRect();
 	if (!cameraView)
 		return full;
 	uint32_t cx = 1920, cy = 1080;
@@ -159,9 +164,21 @@ struct m3d_view Viewport::currentView() const
 	bool used = false;
 	if (cameraView && ed_->doc.scene()) {
 		m3d_scene *s = ed_->doc.scene();
-		Lock l(s);
-		if (s->active_camera && m3d_scene_get_node(s, s->active_camera))
-			used = m3d_scene_camera_view(s, 0, aspect, &v);
+		QRectF f = cameraFrameRect();
+		float fa = (float)(f.width() / std::max(f.height(), 1.0));
+		{
+			Lock l(s);
+			if (s->active_camera && m3d_scene_get_node(s, s->active_camera))
+				used = m3d_scene_camera_view(s, 0, fa, &v);
+		}
+		if (used) {
+			/* passepartout: widen the camera frustum so the camera frame maps exactly onto
+			 * cameraFrameRect and the scene around it stays visible (dimmed by the overlay) */
+			struct matrix4 view = v.view, proj = v.proj;
+			proj.x.x *= (float)(f.width() / r.width());
+			proj.y.y *= (float)(f.height() / r.height());
+			m3d_view_set(&v, &view, &proj);
+		}
 	}
 	if (!used)
 		m3d_nav_get_view(&nav, aspect, &v);
@@ -209,6 +226,8 @@ void Viewport::leaveCameraView()
 {
 	if (!cameraView)
 		return;
+	if (camNav_)
+		endCamNav("Navigate Camera");
 	struct m3d_view v = currentView();
 	cameraView = false;
 	/* continue from where the camera was, like Blender */
@@ -241,6 +260,13 @@ void Viewport::afterOrbit()
 
 void Viewport::orbitStep(float yawDeg, float pitchDeg)
 {
+	if (beginCamNav(false)) {
+		camNav.yaw += yawDeg;
+		camNav.pitch = std::clamp(camNav.pitch + pitchDeg, -90.0f, 90.0f);
+		applyCamNav();
+		endCamNav("Orbit Camera");
+		return;
+	}
 	leaveCameraView();
 	nav.yaw += yawDeg;
 	nav.pitch = std::clamp(nav.pitch + pitchDeg, -90.0f, 90.0f);
@@ -258,6 +284,8 @@ void Viewport::toggleOrtho()
 
 void Viewport::toggleCameraView()
 {
+	if (navMode_ == Nav::Fly)
+		endFly(false);
 	if (cameraView) {
 		leaveCameraView();
 		changed();
@@ -301,6 +329,191 @@ void Viewport::alignCameraToView()
 	ed_->doc.setLocal(cam, x);
 	cameraView = true;
 	ed_->commit("Align Camera to View");
+	camNavLastId_ = 0; /* re-derive the orbit pivot next time */
+	changed();
+}
+
+/* ------------------------------------------------------------------ lock camera to view */
+
+bool Viewport::cameraLocked() const
+{
+	return cameraView && lockCameraToView && ed_->doc.activeCamera() != 0;
+}
+
+void Viewport::setLockCameraToView(bool on)
+{
+	if (lockCameraToView == on)
+		return;
+	if (camNav_)
+		endCamNav("Navigate Camera");
+	lockCameraToView = on;
+	emit statusText(on ? "Camera locked to view: navigating moves the active camera"
+			   : "Camera unlocked: navigating leaves the camera view");
+	changed();
+}
+
+/* start driving the active camera from its view; false when not in a locked camera view.
+ * level: drop the camera's roll (Alt), otherwise the roll is kept as it is */
+bool Viewport::beginCamNav(bool level)
+{
+	if (camNav_)
+		return true;
+	if (!cameraLocked())
+		return false;
+	m3d_id cam = ed_->doc.activeCamera();
+	m3d_scene *s = ed_->doc.scene();
+	if (!s || !ed_->doc.local(cam, camStart_))
+		return false;
+	camNavId_ = cam;
+	/* same camera, untouched since our last write: keep the orbit pivot */
+	bool reuse = cam == camNavLastId_ && ed_->doc.revision() == camNavRev_;
+	if (!reuse) {
+		struct matrix4 m;
+		float fov = 50.0f;
+		bool ortho = false;
+		{
+			Lock l(s);
+			m3d_scene_world_matrix(s, cam, &m);
+			m3d_node *n = m3d_scene_get_node(s, cam);
+			if (n && n->kind == M3D_NODE_CAMERA) {
+				fov = n->camera.fov;
+				ortho = n->camera.projection == M3D_PROJ_ORTHO;
+			}
+		}
+		struct m3d_transform t;
+		m3d_transform_from_matrix(&t, &m);
+		/* orbit around the ground point the camera looks at (or 5 m ahead), like the main preview */
+		V3 eye = toV3(t.pos);
+		V3 fwd = norm(-V3(m.z.x, m.z.y, m.z.z));
+		float focus = 5.0f;
+		if (fwd.y < -0.05f && eye.y > 0) {
+			float d = -eye.y / fwd.y;
+			if (d > 0.3f && d < 200)
+				focus = d;
+		}
+		m3d_nav_default(&camNav);
+		camNav.fov = fov;
+		camNav.ortho = ortho;
+		m3d_nav_from_transform(&camNav, &t, focus);
+		/* the nav is always upright; whatever roll the camera has is kept on top of it */
+		struct m3d_transform t0;
+		m3d_nav_to_transform(&camNav, &t0);
+		camRoll_ = (toQ(t0.rot).conj() * toQ(t.rot).normalized()).normalized();
+	}
+	if (level)
+		camRoll_ = Quat();
+	camNav_ = true;
+	camNavDirty_ = false;
+	return true;
+}
+
+/* write camNav into the active camera (world -> local of its parent); FOV / lens untouched */
+void Viewport::applyCamNav()
+{
+	if (!camNav_)
+		return;
+	struct m3d_transform t;
+	m3d_nav_to_transform(&camNav, &t);
+	Quat q = (toQ(t.rot) * camRoll_).normalized();
+	Xf x;
+	if (!ed_->doc.local(camNavId_, x))
+		return;
+	M4 w = trs(toV3(t.pos), q, V3(1, 1, 1));
+	M4 loc = inverse(ed_->doc.parentWorld(camNavId_)) * w;
+	x.pos = loc.col(3);
+	x.rot = quatFromMatrix(loc);
+	ed_->doc.setLocal(camNavId_, x); /* bumps the scene revision: the OBS output follows live */
+	camNavDirty_ = true;
+	camNavLastId_ = camNavId_;
+	camNavRev_ = ed_->doc.revision();
+	changed();
+}
+
+/* gesture finished: one undo step */
+void Viewport::endCamNav(const char *label, const char *key)
+{
+	if (!camNav_)
+		return;
+	camNav_ = false;
+	if (camNavDirty_) {
+		ed_->commit(label, key ? key : std::string());
+		camNavRev_ = ed_->doc.revision();
+	}
+	camNavDirty_ = false;
+}
+
+void Viewport::cancelCamNav()
+{
+	if (!camNav_)
+		return;
+	camNav_ = false;
+	if (camNavDirty_)
+		ed_->doc.setLocal(camNavId_, camStart_);
+	camNavDirty_ = false;
+	camNavLastId_ = 0;
+	changed();
+}
+
+void Viewport::startFlyMode()
+{
+	if (op_ != Op::None || navMode_ != Nav::None)
+		return;
+	for (bool &k : fly_)
+		k = false;
+	flyVel_ = V3();
+	flyNavStart_ = nav;
+	if (!beginCamNav(false))
+		leaveCameraView();
+	navMode_ = Nav::Fly;
+	flyModal_ = true;
+	last_ = mouse_;
+	flyClock_.restart();
+	flyTimer_.start();
+	setCursor(Qt::CrossCursor);
+	if (isVisible()) {
+		grabMouse();
+		flyGrab_ = true;
+	}
+	emit statusText("Fly: WASD / QE move, mouse looks, wheel = speed, Shift fast, Ctrl slow, LMB / Enter confirm, "
+			"RMB / Esc cancel");
+	changed();
+}
+
+void Viewport::endFly(bool cancel)
+{
+	bool wasFly = navMode_ == Nav::Fly;
+	bool modal = flyModal_;
+	navMode_ = Nav::None;
+	flyTimer_.stop();
+	flyVel_ = V3();
+	flyModal_ = false;
+	if (flyGrab_) {
+		releaseMouse();
+		flyGrab_ = false;
+	}
+	unsetCursor();
+	if (camNav_) {
+		if (cancel)
+			cancelCamNav();
+		else
+			endCamNav("Fly Camera");
+	} else if (cancel && wasFly && modal) {
+		nav = flyNavStart_;
+	}
+	changed();
+}
+
+void Viewport::frameBox(const V3 &mn, const V3 &mx)
+{
+	struct vec3 a = fromV3(mn), b = fromV3(mx);
+	if (beginCamNav(false)) {
+		m3d_nav_frame(&camNav, &a, &b);
+		applyCamNav();
+		endCamNav("Frame Camera");
+		return;
+	}
+	leaveCameraView();
+	m3d_nav_frame(&nav, &a, &b);
 	changed();
 }
 
@@ -332,10 +545,7 @@ void Viewport::frameSelected()
 	V3 mn, mx;
 	if (!unionBounds(ed_, ids, mn, mx))
 		return frameAll();
-	leaveCameraView();
-	struct vec3 a = fromV3(mn), b = fromV3(mx);
-	m3d_nav_frame(&nav, &a, &b);
-	changed();
+	frameBox(mn, mx);
 }
 
 void Viewport::frameAll()
@@ -347,10 +557,7 @@ void Viewport::frameAll()
 	V3 mn(-2, -2, -2), mx(2, 2, 2);
 	if (!ids.empty())
 		unionBounds(ed_, ids, mn, mx);
-	leaveCameraView();
-	struct vec3 a = fromV3(mn), b = fromV3(mx);
-	m3d_nav_frame(&nav, &a, &b);
-	changed();
+	frameBox(mn, mx);
 }
 
 /* ------------------------------------------------------------------ overlay building */
@@ -621,14 +828,41 @@ void Viewport::rebuild()
 				rgba(1, 1, 1, 0.08f));
 		}
 		if (cameraView) {
-			/* camera frame outline */
-			uint32_t c = rgba(0.9f, 0.9f, 0.9f, 0.8f);
-			float x0 = s.frameX, y0 = s.frameY, x1 = s.frameX + s.frameW, y1 = s.frameY + s.frameH;
-			addLine(s, x0, y0, x1, y0, c, 1);
-			addLine(s, x1, y0, x1, y1, c, 1);
-			addLine(s, x1, y1, x0, y1, c, 1);
-			addLine(s, x0, y1, x0, y0, c, 1);
+			/* camera frame outline; locked to view: accent colour and a padlock */
+			QRectF f = cameraFrameRect();
+			bool locked = cameraLocked();
+			uint32_t c = locked ? rgba(1.0f, 0.55f, 0.2f, 0.95f) : rgba(0.9f, 0.9f, 0.9f, 0.8f);
+			float lw = locked ? 2.0f : 1.0f;
+			float x0 = (float)f.left(), y0 = (float)f.top(), x1 = (float)f.right(), y1 = (float)f.bottom();
+			addLine(s, x0, y0, x1, y0, c, lw);
+			addLine(s, x1, y0, x1, y1, c, lw);
+			addLine(s, x1, y1, x0, y1, c, lw);
+			addLine(s, x0, y1, x0, y0, c, lw);
+			if (locked) {
+				/* padlock badge at the frame's top-left corner */
+				float bx = x0 + 10, by = y0 + 10;
+				addRect(s, bx - 4, by - 4, 22, 24, rgba(0, 0, 0, 0.55f));
+				addRect(s, bx, by + 7, 14, 10, c);
+				addLine(s, bx + 3, by + 7, bx + 3, by + 3, c, 2);
+				addLine(s, bx + 11, by + 7, bx + 11, by + 3, c, 2);
+				addLine(s, bx + 3, by + 3, bx + 7, by, c, 2);
+				addLine(s, bx + 7, by, bx + 11, by + 3, c, 2);
+			}
 		}
+	}
+	if (cameraView) {
+		/* passepartout: dim the scene outside the camera frame */
+		QRectF f = cameraFrameRect();
+		uint32_t pc = rgba(0, 0, 0, renderPreview ? 0.92f : 0.55f);
+		float W = (float)r.width(), H = (float)r.height();
+		float x0 = (float)f.left(), y0 = (float)f.top(), x1 = (float)f.right(), y1 = (float)f.bottom();
+		DrawSnapshot pp;
+		addRect(pp, 0, 0, W, y0, pc);
+		addRect(pp, 0, y1, W, H - y1, pc);
+		addRect(pp, 0, y0, x0, y1 - y0, pc);
+		addRect(pp, x1, y0, W - x1, y1 - y0, pc);
+		/* under the other overlays */
+		s.tris.insert(s.tris.begin(), pp.tris.begin(), pp.tris.end());
 	}
 	{
 		std::lock_guard<std::mutex> g(mtx_);
@@ -1141,11 +1375,10 @@ void Viewport::pressAt(Qt::MouseButton b, QPointF pos, Qt::KeyboardModifiers mod
 		return;
 	}
 	if (navMode_ == Nav::Fly || navMode_ == Nav::RmbPending) {
-		if (b == Qt::LeftButton) {
-			/* LMB while flying: stop flying (keep the view) */
-			navMode_ = Nav::None;
-			flyTimer_.stop();
-		}
+		if (navMode_ == Nav::Fly && flyModal_)
+			endFly(b != Qt::LeftButton); /* LMB confirms, RMB cancels */
+		else if (b == Qt::LeftButton)
+			endFly(false); /* LMB while flying: stop flying (keep the view) */
 		return;
 	}
 	press_ = pos;
@@ -1158,6 +1391,9 @@ void Viewport::pressAt(Qt::MouseButton b, QPointF pos, Qt::KeyboardModifiers mod
 			navMode_ = Nav::Zoom;
 		else
 			navMode_ = Nav::Orbit;
+		/* locked camera view: the gesture drives the camera; Alt (unless it is the MMB emulation) levels the roll */
+		bool level = (mods & Qt::AltModifier) && b == Qt::MiddleButton;
+		beginCamNav(level);
 		return;
 	}
 	if (b == Qt::RightButton) {
@@ -1216,17 +1452,16 @@ void Viewport::releaseAt(Qt::MouseButton b, QPointF pos, Qt::KeyboardModifiers m
 		}
 		return;
 	case Nav::Fly:
-		if (b == Qt::RightButton) {
-			navMode_ = Nav::None;
-			flyTimer_.stop();
-			unsetCursor();
-		}
+		if (b == Qt::RightButton && !flyModal_)
+			endFly(false);
 		return;
 	case Nav::Orbit:
 	case Nav::Pan:
 	case Nav::Zoom:
-		if (b == Qt::MiddleButton || b == Qt::LeftButton)
+		if (b == Qt::MiddleButton || b == Qt::LeftButton) {
 			navMode_ = Nav::None;
+			endCamNav("Navigate Camera"); /* one undo step per gesture */
+		}
 		return;
 	default:
 		return;
@@ -1244,24 +1479,43 @@ void Viewport::moveTo(QPointF pos, Qt::KeyboardModifiers mods)
 	}
 	switch (navMode_) {
 	case Nav::Orbit:
+		if (camNav_) {
+			m3d_nav_orbit(&camNav, dx, dy);
+			applyCamNav();
+			return;
+		}
 		leaveCameraView();
 		m3d_nav_orbit(&nav, dx, dy);
 		afterOrbit();
 		changed();
 		return;
 	case Nav::Pan:
+		if (camNav_) {
+			/* frame height: the scene under the cursor follows it 1:1 */
+			m3d_nav_pan(&camNav, dx, dy, (uint32_t)std::max(cameraFrameRect().height(), 1.0));
+			applyCamNav();
+			return;
+		}
 		leaveCameraView();
 		m3d_nav_pan(&nav, dx, dy, (uint32_t)std::max(height(), 1));
 		changed();
 		return;
 	case Nav::Zoom:
+		if (camNav_) {
+			m3d_nav_zoom(&camNav, -dy / 25.0f); /* dolly: the camera moves, the lens stays */
+			applyCamNav();
+			return;
+		}
 		leaveCameraView();
 		m3d_nav_zoom(&nav, -dy / 25.0f);
 		changed();
 		return;
 	case Nav::RmbPending:
 		if (std::hypot(pos.x() - press_.x(), pos.y() - press_.y()) > 4) {
-			leaveCameraView();
+			flyNavStart_ = nav;
+			flyVel_ = V3();
+			if (!beginCamNav(false))
+				leaveCameraView();
 			navMode_ = Nav::Fly;
 			flyClock_.restart();
 			flyTimer_.start();
@@ -1269,6 +1523,11 @@ void Viewport::moveTo(QPointF pos, Qt::KeyboardModifiers mods)
 		}
 		return;
 	case Nav::Fly:
+		if (camNav_) {
+			m3d_nav_fly_look(&camNav, dx, dy);
+			applyCamNav();
+			return;
+		}
 		m3d_nav_fly_look(&nav, dx, dy);
 		changed();
 		return;
@@ -1305,6 +1564,13 @@ void Viewport::wheelAt(int delta, Qt::KeyboardModifiers mods)
 		emit statusText(buf);
 		return;
 	}
+	if (beginCamNav(false)) {
+		/* wheel dolly of the camera; a burst of wheel ticks coalesces into one undo step */
+		m3d_nav_zoom(&camNav, steps);
+		applyCamNav();
+		endCamNav("Dolly Camera", "camnav-wheel");
+		return;
+	}
 	leaveCameraView();
 	m3d_nav_zoom(&nav, steps);
 	changed();
@@ -1320,10 +1586,21 @@ void Viewport::flyTick()
 	float r = (fly_[3] ? 1.0f : 0.0f) - (fly_[1] ? 1.0f : 0.0f);
 	float u = (fly_[5] ? 1.0f : 0.0f) - (fly_[4] ? 1.0f : 0.0f);
 	float f = (fly_[0] ? 1.0f : 0.0f) - (fly_[2] ? 1.0f : 0.0f);
-	if (r == 0 && u == 0 && f == 0)
+	float mult = flyFast_ ? 4.0f : (flySlow_ ? 0.25f : 1.0f);
+	V3 target = V3(r, u, f) * (flySpeed * mult);
+	/* smooth damping: velocity eases towards the target (~100 ms time constant) */
+	flyVel_ = flyVel_ + (target - flyVel_) * (1.0f - std::exp(-dt * 10.0f));
+	if (r == 0 && u == 0 && f == 0 && len(flyVel_) < 0.002f * std::max(flySpeed, 0.05f)) {
+		flyVel_ = V3(); /* idle: no redraw */
 		return;
-	float sp = flySpeed * dt * (flyFast_ ? 4.0f : 1.0f);
-	m3d_nav_fly_move(&nav, r * sp, u * sp, f * sp);
+	}
+	V3 d = flyVel_ * dt;
+	if (camNav_) {
+		m3d_nav_fly_move(&camNav, d.x, d.y, d.z);
+		applyCamNav();
+		return;
+	}
+	m3d_nav_fly_move(&nav, d.x, d.y, d.z);
 	changed();
 }
 
@@ -1367,25 +1644,37 @@ bool Viewport::handleKey(int key, Qt::KeyboardModifiers mods, bool keypad, bool 
 		int fi = flyIndex(key);
 		if (fi >= 0) {
 			if (navMode_ == Nav::RmbPending) {
-				leaveCameraView();
+				flyNavStart_ = nav;
+				flyVel_ = V3();
+				if (!beginCamNav(false))
+					leaveCameraView();
 				navMode_ = Nav::Fly;
 				flyClock_.restart();
 				flyTimer_.start();
 			}
 			fly_[fi] = true;
 			flyFast_ = shift;
+			flySlow_ = ctrl;
 			return true;
 		}
 		if (key == Qt::Key_Shift) {
 			flyFast_ = true;
 			return true;
 		}
-		if (key == Qt::Key_Escape) {
-			navMode_ = Nav::None;
-			flyTimer_.stop();
-			unsetCursor();
+		if (key == Qt::Key_Control) {
+			flySlow_ = true;
 			return true;
 		}
+		if (key == Qt::Key_Escape) {
+			endFly(flyModal_); /* modal fly: Esc cancels; RMB fly: stop, keep the view */
+			return true;
+		}
+		if (flyModal_ && (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Space)) {
+			endFly(false);
+			return true;
+		}
+		if (flyModal_)
+			return true; /* swallow everything else while modal */
 	}
 
 	/* modal transform keys */
@@ -1518,15 +1807,16 @@ bool Viewport::handleKey(int key, Qt::KeyboardModifiers mods, bool keypad, bool 
 		default:
 			break;
 		}
-		if (key == Qt::Key_Plus) {
+		if (key == Qt::Key_Plus || key == Qt::Key_Minus) {
+			float st = key == Qt::Key_Plus ? 1.0f : -1.0f;
+			if (beginCamNav(false)) {
+				m3d_nav_zoom(&camNav, st);
+				applyCamNav();
+				endCamNav("Dolly Camera", "camnav-wheel");
+				return true;
+			}
 			leaveCameraView();
-			m3d_nav_zoom(&nav, 1);
-			changed();
-			return true;
-		}
-		if (key == Qt::Key_Minus) {
-			leaveCameraView();
-			m3d_nav_zoom(&nav, -1);
+			m3d_nav_zoom(&nav, st);
 			changed();
 			return true;
 		}
@@ -1616,6 +1906,10 @@ bool Viewport::handleKey(int key, Qt::KeyboardModifiers mods, bool keypad, bool 
 		frameAll();
 		return true;
 	case Qt::Key_F:
+		if (shift && !ctrl && !alt) {
+			startFlyMode();
+			return true;
+		}
 		if (!ctrl) {
 			frameSelected();
 			return true;
@@ -1644,6 +1938,8 @@ void Viewport::keyReleaseEvent(QKeyEvent *e)
 		fly_[fi] = false;
 	if (e->key() == Qt::Key_Shift)
 		flyFast_ = false;
+	if (e->key() == Qt::Key_Control)
+		flySlow_ = false;
 	if (op_ != Op::None && (e->key() == Qt::Key_Control || e->key() == Qt::Key_Shift))
 		applyOp();
 	QWidget::keyReleaseEvent(e);
@@ -1653,6 +1949,7 @@ void Viewport::focusOutEvent(QFocusEvent *e)
 {
 	for (bool &k : fly_)
 		k = false;
+	flyFast_ = flySlow_ = false;
 	QWidget::focusOutEvent(e);
 }
 

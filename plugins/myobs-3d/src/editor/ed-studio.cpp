@@ -151,6 +151,7 @@ void StudioWindow::saveState_()
 	s.setValue("state", saveState());
 	s.setValue("emulateMMB", vp_->emulateMMB);
 	s.setValue("autoPersp", vp_->autoPersp);
+	s.setValue("lockCameraToView", vp_->lockCameraToView);
 	s.setValue("lastFile", filePath_);
 }
 
@@ -165,6 +166,9 @@ void StudioWindow::restoreState_()
 		restoreState(st);
 	vp_->emulateMMB = s.value("emulateMMB", false).toBool();
 	vp_->autoPersp = s.value("autoPersp", true).toBool();
+	vp_->lockCameraToView = s.value("lockCameraToView", true).toBool();
+	if (lockAct_)
+		lockAct_->setChecked(vp_->lockCameraToView);
 	filePath_ = s.value("lastFile").toString();
 	if (mmbAct_)
 		mmbAct_->setChecked(vp_->emulateMMB);
@@ -288,6 +292,12 @@ void StudioWindow::buildMenus()
 	view->addSeparator();
 	view->addAction(T("Studio.ViewCamera"), vp, &Viewport::toggleCameraView);
 	view->addAction(T("Studio.AlignCamera"), vp, &Viewport::alignCameraToView);
+	lockAct_ = view->addAction(T("Studio.LockCamera"));
+	lockAct_->setCheckable(true);
+	lockAct_->setChecked(vp->lockCameraToView);
+	lockAct_->setShortcut(QKeySequence("Ctrl+Alt+L"));
+	connect(lockAct_, &QAction::toggled, this, [vp](bool on) { vp->setLockCameraToView(on); });
+	view->addAction(T("Studio.FlyMode"), vp, &Viewport::startFlyMode);
 	view->addAction(T("Studio.ToggleOrtho"), vp, &Viewport::toggleOrtho);
 	view->addSeparator();
 	view->addAction(T("Studio.FrameSelected"), vp, &Viewport::frameSelected);
@@ -376,6 +386,15 @@ void StudioWindow::buildHeader()
 	connect(orthoBtn_, &QToolButton::clicked, vp, &Viewport::toggleOrtho);
 	camBtn_ = toolBtn(tb, T("Studio.CameraView"), "Look through the active camera (Numpad 0)", true);
 	connect(camBtn_, &QToolButton::clicked, vp, [vp]() { vp->toggleCameraView(); });
+	lockBtn_ = toolBtn(tb, T("Studio.LockCameraShort"),
+			   "Lock camera to view: in camera view, orbit / pan / dolly / fly move the active camera (Ctrl+Alt+L)",
+			   true);
+	connect(lockBtn_, &QToolButton::toggled, this, [this](bool on) {
+		if (lockAct_ && lockAct_->isChecked() != on)
+			lockAct_->setChecked(on);
+		else
+			vp_->setLockCameraToView(on);
+	});
 	renderBtn_ = toolBtn(tb, T("Studio.RenderPreview"), "Render preview: final image, no overlays", true);
 	connect(renderBtn_, &QToolButton::toggled, this, [this](bool on) {
 		vp_->renderPreview = on;
@@ -406,6 +425,14 @@ void StudioWindow::syncHeader()
 	}
 	if (camBtn_)
 		camBtn_->setChecked(vp_->cameraView);
+	if (lockBtn_) {
+		QSignalBlocker b(lockBtn_);
+		lockBtn_->setChecked(vp_->lockCameraToView);
+	}
+	if (lockAct_ && lockAct_->isChecked() != vp_->lockCameraToView) {
+		QSignalBlocker b(lockAct_);
+		lockAct_->setChecked(vp_->lockCameraToView);
+	}
 	if (orthoBtn_)
 		orthoBtn_->setText(T(vp_->nav.ortho ? "Studio.Ortho" : "Studio.Perspective"));
 	if (undoAct_) {
@@ -419,7 +446,7 @@ void StudioWindow::syncHeader()
 	if (viewLabel_) {
 		QString v;
 		if (vp_->cameraView)
-			v = "Camera Perspective";
+			v = vp_->cameraLocked() ? "Camera Perspective  [Camera locked to view]" : "Camera Perspective";
 		else if (vp_->isOrthoAxisView())
 			v = "Axis Orthographic";
 		else
@@ -954,6 +981,7 @@ static void runTest(const std::string &dir)
 /* ------------------------------------------------------------------ module hooks */
 
 static QAction *g_toolsAction = nullptr;
+void CamNavTestHook(); /* ed-camnav-test.cpp */
 
 static void frontendEvent(enum obs_frontend_event event, void *)
 {
@@ -970,6 +998,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 			}
 		}
 		MaterialsTestHook();
+		CamNavTestHook();
 		const char *test = getenv("MYOBS_3D_STUDIO_TEST");
 		if (test && *test) {
 			std::string dir = test;

@@ -94,6 +94,8 @@ public:
 	bool autoPersp = true;     /* axis views switch to ortho */
 	bool wasOrthoBeforeAxis = false;
 	float flySpeed = 3.0f;
+	bool lockCameraToView = true; /* camera view: navigation moves the active camera itself */
+	struct m3d_nav camNav;        /* orbit state of the active camera while it is driven from its view */
 
 	void rebuild(); /* recompute the overlay snapshot (Qt thread) */
 	void destroyDisplay();
@@ -104,13 +106,18 @@ public:
 	void toggleOrtho();
 	void toggleCameraView();
 	void alignCameraToView();
+	void setLockCameraToView(bool on);
+	bool cameraLocked() const; /* camera view + lock on + an active camera exists */
+	void startFlyMode();       /* Shift+F: modal fly / walk */
+	bool flying() const { return navMode_ == Nav::Fly; }
 	void startOp(Op op);
 	bool inOp() const { return op_ != Op::None; }
 	struct m3d_view currentView() const; /* logical size aspect */
 	bool project(const V3 &p, float &x, float &y) const;
 	Ray ray(float x, float y) const;
 	std::string opStatus() const;
-	QRectF sceneRect() const; /* where the scene image goes (camera view: letterboxed) */
+	QRectF sceneRect() const;       /* where the scene image goes (whole widget) */
+	QRectF cameraFrameRect() const; /* camera view: the letterboxed output frame inside sceneRect */
 	bool isOrthoAxisView() const { return axisOrtho_; }
 	/* render what the viewport shows into a PNG (graphics thread via obs_enter_graphics) */
 	bool saveImage(const char *path, uint32_t w, uint32_t h);
@@ -161,6 +168,23 @@ private:
 	Qt::KeyboardModifiers pressMods_;
 	bool fly_[6] = {}; /* w a s d q e */
 	bool flyFast_ = false;
+	bool flySlow_ = false;
+	bool flyModal_ = false; /* Shift+F fly: mouse looks without a button, LMB confirms, RMB/Esc cancels */
+	bool flyGrab_ = false;
+	V3 flyVel_;             /* damped velocity: right, up, forward (m/s) */
+	struct m3d_nav flyNavStart_;
+	/* camera navigation (lock camera to view): one undo step per gesture */
+	bool camNav_ = false, camNavDirty_ = false;
+	m3d_id camNavId_ = 0, camNavLastId_ = 0;
+	uint64_t camNavRev_ = 0;
+	Quat camRoll_;
+	Xf camStart_;
+	bool beginCamNav(bool level);
+	void applyCamNav();
+	void endCamNav(const char *label, const char *key = nullptr);
+	void cancelCamNav();
+	void endFly(bool cancel);
+	void frameBox(const V3 &mn, const V3 &mx);
 	QTimer flyTimer_;
 	QElapsedTimer flyClock_;
 
@@ -353,8 +377,9 @@ private:
 	QLabel *status_ = nullptr, *viewLabel_ = nullptr;
 	QToolButton *modeBtns_[4] = {};
 	QToolButton *camBtn_ = nullptr, *renderBtn_ = nullptr, *snapBtn_ = nullptr, *localBtn_ = nullptr,
-		    *orthoBtn_ = nullptr;
-	class QAction *undoAct_ = nullptr, *redoAct_ = nullptr, *mmbAct_ = nullptr, *autoPerspAct_ = nullptr;
+		    *orthoBtn_ = nullptr, *lockBtn_ = nullptr;
+	class QAction *undoAct_ = nullptr, *redoAct_ = nullptr, *mmbAct_ = nullptr, *autoPerspAct_ = nullptr,
+		      *lockAct_ = nullptr;
 	QString filePath_;
 	void buildMenus();
 	void buildHeader();
