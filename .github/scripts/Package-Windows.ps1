@@ -44,7 +44,12 @@ function Package {
 
     Install-BuildDependencies -WingetFile "${ScriptHome}/.Wingetfile"
 
-    $GitDescription = Invoke-External git describe --tags --long
+    # myobs: forks may have no upstream tags, fall back to the base version
+    $GitDescription = try { git describe --tags --long 2>$null } catch { $null }
+    if ( $LASTEXITCODE -ne 0 -or -not $GitDescription ) {
+        $GitDescription = "33.0.1-1-g$(git rev-parse --short=9 HEAD)"
+        $global:LASTEXITCODE = 0
+    }
     $Tokens = ($GitDescription -split '-')
     $CommitVersion = $Tokens[0..$($Tokens.Count - 3)] -join '-'
     $CommitHash = $($Tokens[-1]).SubString(1)

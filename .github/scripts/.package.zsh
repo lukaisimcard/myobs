@@ -110,7 +110,8 @@ package() {
   local commit_hash
 
   if [[ -d ${project_root}/.git ]] {
-    local git_description="$(git describe --tags --long)"
+    # myobs: forks may have no upstream tags, fall back to the base version
+    local git_description="$(git describe --tags --long 2>/dev/null || print "33.0.1-1-g$(git rev-parse --short=9 HEAD)")"
     commit_version="${${git_description%-*}%-*}"
     commit_hash="${git_description##*-g}"
     commit_distance="${${git_description%-*}##*-}"
