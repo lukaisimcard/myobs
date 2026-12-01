@@ -67,6 +67,8 @@ target_link_libraries(
     userenv
     ws2_32
     dbghelp
+    synchronization
+    bcrypt
 )
 
 configure_file(cmake/windows/obs-module.rc.in myobs-ntsc.rc)
