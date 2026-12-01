@@ -1,0 +1,247 @@
+name: Release
+run-name: myobs release ${{ inputs.version || github.ref_name }}
+# Builds myobs for Windows, macOS and Linux, packages installers and portable builds
+# (myobs/packaging/**) and publishes them on the GitHub release of the tag.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag, e.g. v1.0.0 (created on the built commit if it does not exist)'
+        required: true
+      draft:
+        description: 'Create the release as a draft'
+        type: boolean
+        default: true
+      prerelease:
+        description: 'Mark as prerelease (always on for versions with a suffix like -rc1)'
+        type: boolean
+        default: false
+      allow_partial:
+        description: 'Publish even if some platforms failed'
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: release-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+env:
+  CONFIG: RelWithDebInfo
+
+jobs:
+  setup:
+    name: Version 🏷️
+    runs-on: ubuntu-26.04
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - id: v
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == workflow_dispatch ]]; then tag="${INPUT_VERSION}"; else tag="${GITHUB_REF_NAME}"; fi
+          [[ "${tag}" == v* ]] || tag="v${tag}"
+          if ! [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Invalid version tag '${tag}' (expected vMAJOR.MINOR.PATCH[-suffix])"; exit 1
+          fi
+          version="${tag#v}"
+          pre=false
+          if [[ "${version}" == *-* || "${INPUT_PRERELEASE}" == true ]]; then pre=true; fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${pre}" >> "$GITHUB_OUTPUT"
+          echo "Release ${tag} (version ${version}, prerelease ${pre})" >> "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    name: Windows x64 🪟
+    needs: setup
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Tag Build Commit 🏷️
+        # OBS takes its version from git describe and needs a plain numeric tag (1.0.0, not v1.0.0)
+        shell: bash
+        run: git tag -d "${{ needs.setup.outputs.tag }}" || true; git tag -f "${{ needs.setup.outputs.version }}" && git describe --tags
+
+      - name: Install MSVC 14.44 ATL
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+          $argList = "modify --installPath `"$vsPath`" --add Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL --quiet --norestart --nocache"
+          $proc = Start-Process -FilePath $installer -ArgumentList $argList -Wait -PassThru
+          if ($proc.ExitCode -notin 0, 3010) { throw "bad exit code: $($proc.ExitCode)" }
+          if (-not (Test-Path -Path "$vsPath\VC\Tools\MSVC\14.44*\atlmfc\include\atlbase.h")) { throw "ATL header not found" }
+
+      - name: Build myobs 🧱
+        run: |
+          git fetch origin --no-tags --no-recurse-submodules -q
+          .github/scripts/Build-Windows.ps1 -Target x64 -Configuration $env:CONFIG
+
+      - name: Package Installer and Portable 📀
+        run: myobs/packaging/windows/package.ps1 -Version '${{ needs.setup.outputs.version }}' -InstallDir build_x64/install
+
+      - name: Upload Artifacts 📡
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: myobs-release-windows-x64
+          path: release/*
+          compression-level: 0
+          retention-days: 7
+
+  macos:
+    name: macOS ${{ matrix.target }} 🍏
+    needs: setup
+    runs-on: macos-26
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [arm64, x86_64]
+    defaults:
+      run:
+        shell: zsh --no-rcs --errexit --pipefail {0}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set Up Environment 🔧
+        id: setup
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.5.app/Contents/Developer
+          git tag -d "${{ needs.setup.outputs.tag }}" || true; git tag -f "${{ needs.setup.outputs.version }}" && git describe --tags
+          local xcode_cas_path="${HOME}/Library/Developer/Xcode/DerivedData/CompilationCache.noindex"
+          mkdir -p ${xcode_cas_path}
+          print "xcodeCasPath=${xcode_cas_path}" >> $GITHUB_OUTPUT
+
+      - name: Build myobs 🧱
+        env:
+          CODESIGN_IDENT: '-'
+          CODESIGN_TEAM: ''
+          PROVISIONING_PROFILE: ''
+          XCODE_CAS_PATH: ${{ steps.setup.outputs.xcodeCasPath }}
+        run: |
+          git fetch origin --no-tags --no-recurse-submodules -q
+          # build-macos archives (needs a Developer ID) on version tag pushes. Use the plain build path.
+          GITHUB_EVENT_NAME=workflow_dispatch .github/scripts/build-macos --config ${CONFIG} --target macos-${{ matrix.target }}
+
+      - name: Package DMG and App Zip 📀
+        shell: bash
+        run: bash myobs/packaging/macos/package.sh '${{ needs.setup.outputs.version }}' '${{ matrix.target }}'
+
+      - name: Upload Artifacts 📡
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: myobs-release-macos-${{ matrix.target }}
+          path: release/*
+          compression-level: 0
+          retention-days: 7
+
+  linux:
+    name: Linux x86_64 🐧
+    needs: setup
+    runs-on: ubuntu-26.04
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Tag Build Commit 🏷️
+        run: git tag -d "${{ needs.setup.outputs.tag }}" || true; git tag -f "${{ needs.setup.outputs.version }}" && git describe --tags
+
+      - name: Install Dependencies 🛍️
+        run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          echo "/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin" >> $GITHUB_PATH
+          brew update
+          brew install --quiet zsh
+
+      - name: Build myobs 🧱
+        shell: zsh --no-rcs --errexit --pipefail {0}
+        run: |
+          git fetch origin --no-tags --no-recurse-submodules -q
+          .github/scripts/build-ubuntu --config ${CONFIG} --target ubuntu-x86_64
+
+      - name: Package AppImage and deb 📀
+        run: |
+          sudo apt-get install -y --no-install-recommends file desktop-file-utils patchelf squashfs-tools || true
+          bash myobs/packaging/linux/package.sh '${{ needs.setup.outputs.version }}' build_ubuntu
+
+      - name: Upload Artifacts 📡
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: myobs-release-linux-x86_64
+          path: release/*
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    name: GitHub Release 🛫
+    needs: [setup, windows, macos, linux]
+    if: >-
+      ${{ !cancelled() && needs.setup.result == 'success' && (
+        (needs.windows.result == 'success' && needs.macos.result == 'success' && needs.linux.result == 'success')
+        || inputs.allow_partial ) }}
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: myobs/packaging
+
+      - name: Download Build Artifacts 📥
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: myobs-release-*
+          path: assets
+          merge-multiple: true
+
+      - name: Release Notes 📝
+        run: |
+          ls -la assets
+          n=$(ls assets | grep -vc '\.sha256$' || true)
+          if [[ "${n}" -eq 0 ]]; then echo "::error::No release assets were built"; exit 1; fi
+          sed "s/VERSION/${{ needs.setup.outputs.version }}/g" myobs/packaging/RELEASE_NOTES.md > notes.md
+          {
+            echo
+            echo '## SHA-256'
+            echo
+            echo '```'
+            cat assets/*.sha256
+            echo '```'
+          } >> notes.md
+
+      - name: Create Release 🛫
+        uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
+        with:
+          tag_name: ${{ needs.setup.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: myobs ${{ needs.setup.outputs.version }}
+          body_path: notes.md
+          # test tags (v*-test*) are always drafts
+          draft: ${{ (github.event_name == 'workflow_dispatch' && inputs.draft) || contains(needs.setup.outputs.tag, '-test') }}
+          prerelease: ${{ needs.setup.outputs.prerelease == 'true' }}
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: assets/*
