@@ -65,6 +65,10 @@ endif()
 
 # whisper.cpp + ggml as static libraries, nothing else
 block(SCOPE_FOR VARIABLES)
+  # whisper.cpp declares cmake_minimum_required(3.5), so its option(BUILD_SHARED_LIBS) ignored the OFF below and took a
+  # BUILD_SHARED_LIBS=ON cache entry on fresh configures: whisper.dll / ggml*.dll were then neither linked in nor
+  # installed, myobs-captions.dll failed to load and myobs refused to start (1.2.0)
+  set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
   # the preset passes "x64,version=<sdk>", which ggml's arch detection does not recognise (it would fall back
   # to the slow generic CPU code)
   set(CMAKE_GENERATOR_PLATFORM x64)
