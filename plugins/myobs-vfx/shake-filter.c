@@ -6,8 +6,10 @@
  * 2D transform inside its own bounds, with automatic overscan so the edges of
  * the source never become visible.
  *
- * React to audio: beats of a chosen audio source (music, mic) trigger the shake and/or the
- * zoom punch, and the level can drive a continuous wobble and zoom pulse.
+ * React to audio: kicks of a chosen audio source (music, mic) trigger the shake and/or the
+ * zoom punch on the frame of the kick, scaled by how hard it hits (shake by strength^1.5, in a
+ * random direction per hit). In the level modes the level drives them continuously, and the
+ * wobble / pulse sliders add a continuous wobble and zoom pulse in any mode.
  */
 
 #include "vfx-common.h"
@@ -44,8 +46,9 @@ struct shake_filter {
 	volatile bool want_shake, want_punch;
 
 	/* state */
-	bool shaking, punching;
-	float shake_t, punch_t, time;
+	bool shaking, punching, punch_instant, audio_hit;
+	float shake_t, punch_t, time, shake_dur, shake_peak;
+	float dir_x, dir_y, rot_sign;
 	float phase[6];
 
 	/* per frame result */
@@ -125,6 +128,7 @@ static void *shake_create(obs_data_t *settings, obs_source_t *context)
 	f->scale = 1.0f;
 	f->shake_amp = f->punch_amp = 1.0f;
 	vfx_audio_init(&f->audio);
+	vfx_audio_set_owner(&f->audio, context);
 
 	obs_enter_graphics();
 	f->tr_in = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
@@ -162,34 +166,81 @@ static float rnd_phase(void)
 	return (float)rand() / (float)RAND_MAX * 2.0f * (float)M_PI;
 }
 
+static bool shake_log(void)
+{
+	static int on = -1;
+	if (on < 0)
+		on = getenv("MYOBS_VFX_SHAKE_LOG") != NULL;
+	return on != 0;
+}
+
+/* amp 0..2 (1 = settings), age = seconds already elapsed since the hit (onset anchoring) */
+static void start_shake(struct shake_filter *f, float amp, float age)
+{
+	if (f->shaking && shake_log())
+		blog(LOG_INFO, "[myobs-vfx] shake '%s': hit amp %.3f peak offset %.1f px (cut)",
+		     obs_source_get_name(f->context), f->shake_amp, f->shake_peak);
+	const float ang = rnd_phase();
+	f->dir_x = cosf(ang);
+	f->dir_y = sinf(ang);
+	f->rot_sign = rand() & 1 ? 1.0f : -1.0f;
+	for (int i = 0; i < 6; i++)
+		f->phase[i] = rnd_phase();
+	f->shake_amp = amp;
+	f->shake_peak = 0.0f;
+	/* heavier hits ring a little longer */
+	f->shake_dur = fmaxf(f->duration, 0.01f) * (0.6f + 0.4f * fminf(amp, 1.5f));
+	f->shake_t = age;
+	f->shaking = true;
+}
+
 static void shake_tick(void *data, float seconds)
 {
 	struct shake_filter *f = data;
 
-	if (f->want_shake || f->want_punch) /* hotkey or button: full strength */
-		f->shake_amp = f->punch_amp = 1.0f;
+	const bool hk_shake = f->want_shake, hk_punch = f->want_punch;
+	f->want_shake = f->want_punch = false;
 
 	const bool beat = vfx_audio_tick(&f->audio, seconds, &f->ar_value);
-	if (beat && f->beat_shake && !f->want_shake) {
-		f->want_shake = true;
-		f->shake_amp = f->ar_amount;
-	}
-	if (beat && f->beat_punch && !f->want_punch) {
-		f->want_punch = true;
-		f->punch_amp = f->ar_amount;
-	}
+	const bool kick_mode = f->audio.react == VFX_REACT_KICK;
+	const float hit = vfx_clamp01(f->audio.hit_strength);
+	/* onset anchoring only catches up on hits shown late; a hit within a frame or so of its onset
+	 * (the audio data arrived after the nearest frame) starts with its full throw instead of
+	 * losing part of it, so equal kicks always look equal */
+	const float age = fminf(fmaxf(f->audio.hit_age - 0.05f, 0.0f), 1.0f);
 
-	if (f->want_shake) {
-		f->want_shake = false;
-		f->shaking = true;
-		f->shake_t = 0.0f;
-		for (int i = 0; i < 6; i++)
-			f->phase[i] = rnd_phase();
+	if (hk_shake) /* hotkey or button: full strength */
+		start_shake(f, 1.0f, 0.0f);
+	else if (beat && kick_mode && f->beat_shake)
+		/* heavy kicks shake much harder (strength^1.5) and a bit longer */
+		start_shake(f, f->ar_amount * powf(hit, 1.5f), age);
+	else if (f->shaking)
+		f->shake_t += seconds;
+	/* the kick's final strength arrived (it was shown with a provisional one) */
+	if (f->audio.refined && kick_mode && f->audio_hit) {
+		if (f->shaking && f->beat_shake)
+			f->shake_amp = f->ar_amount * powf(hit, 1.5f);
+		if (f->punching && f->punch_instant)
+			f->punch_amp = f->ar_amount * hit;
 	}
-	if (f->want_punch) {
-		f->want_punch = false;
+	if (hk_shake || hk_punch)
+		f->audio_hit = false;
+	else if (beat && kick_mode)
+		f->audio_hit = true;
+
+	if (hk_punch) {
 		f->punching = true;
 		f->punch_t = 0.0f;
+		f->punch_amp = 1.0f;
+		f->punch_instant = false;
+	} else if (beat && kick_mode && f->beat_punch) {
+		/* audio kicks: instant attack, anchored to the onset, scaled by the kick */
+		f->punching = true;
+		f->punch_t = age;
+		f->punch_amp = f->ar_amount * hit;
+		f->punch_instant = true;
+	} else if (f->punching) {
+		f->punch_t += seconds;
 	}
 
 	f->time += seconds;
@@ -200,29 +251,55 @@ static void shake_tick(void *data, float seconds)
 	const float tw = 2.0f * (float)M_PI;
 
 	if (f->shaking) {
-		f->shake_t += seconds;
-		const float dur = fmaxf(f->duration, 0.01f);
+		const float dur = f->shake_dur;
 		if (f->shake_t >= dur) {
 			f->shaking = false;
+			if (shake_log())
+				blog(LOG_INFO, "[myobs-vfx] shake '%s': hit amp %.3f peak offset %.1f px",
+				     obs_source_get_name(f->context), f->shake_amp, f->shake_peak);
 		} else {
-			const float env = f->shake_amp * powf(1.0f - f->shake_t / dur, 2.0f);
+			/* a kick throws the picture in a random direction, then it rings out along it
+			 * with smooth noise (not per-frame jitter) under a decaying envelope */
+			const float x = f->shake_t / dur;
+			const float env = f->shake_amp * (1.0f - x) * (1.0f - x);
 			const float t = f->shake_t * f->frequency * tw;
-			ox += f->strength * env * (0.65f * sinf(t + f->phase[0]) + 0.35f * sinf(t * 2.31f + f->phase[1]));
-			oy += f->strength * env *
-			      (0.65f * sinf(t * 1.13f + f->phase[2]) + 0.35f * sinf(t * 2.73f + f->phase[3]));
-			rot += f->rotation * env * (0.7f * sinf(t * 0.91f + f->phase[4]) + 0.3f * sinf(t * 1.97f + f->phase[5]));
+			const float main = 0.75f * cosf(t * 0.5f);
+			/* noise starts at 0, so the first frame is a clean throw of exactly the hit's size */
+			const float n1 = 0.6f * (sinf(t * 0.61f + f->phase[0]) - sinf(f->phase[0])) +
+					 0.4f * (sinf(t * 1.37f + f->phase[1]) - sinf(f->phase[1]));
+			const float n2 = 0.6f * (sinf(t * 0.67f + f->phase[2]) - sinf(f->phase[2])) +
+					 0.4f * (sinf(t * 1.29f + f->phase[3]) - sinf(f->phase[3]));
+			const float dx = f->dir_x * main + 0.3f * n1, dy = f->dir_y * main + 0.3f * n2;
+			ox += f->strength * env * dx;
+			oy += f->strength * env * dy;
+			rot += f->rotation * env *
+			       (f->rot_sign * 0.7f * cosf(t * 0.45f) + 0.3f * sinf(t * 0.97f + f->phase[4]));
+			f->shake_peak = fmaxf(f->shake_peak, f->strength * env * sqrtf(dx * dx + dy * dy));
 		}
 	}
 
+	/* level modes: the level drives a continuous shake / zoom instead of hits */
+	if (!kick_mode && f->ar_value > 0.0f && (f->beat_shake || f->beat_punch)) {
+		const float v = f->ar_value;
+		const float t = f->time * f->frequency * tw * 0.5f;
+		if (f->beat_shake) {
+			const float w = f->ar_amount * powf(v, 1.5f);
+			ox += f->strength * w * (0.6f * sinf(t * 0.97f + 0.3f) + 0.4f * sinf(t * 2.17f + 1.9f));
+			oy += f->strength * w * (0.6f * sinf(t * 1.21f + 2.2f) + 0.4f * sinf(t * 2.61f + 0.8f));
+			rot += f->rotation * w * sinf(t * 0.83f + 1.3f);
+		}
+		if (f->beat_punch)
+			scale *= 1.0f + f->zoom * f->ar_amount * v;
+	}
+
 	if (f->punching) {
-		f->punch_t += seconds;
-		const float attack = fmaxf(f->zoom_attack, 0.001f);
+		const float attack = f->punch_instant ? 0.0f : fmaxf(f->zoom_attack, 0.001f);
 		const float total = attack + fmaxf(f->zoom_duration, 0.01f);
 		float amount;
 		if (f->punch_t >= total) {
 			f->punching = false;
 			amount = 0.0f;
-		} else if (f->punch_t < attack) {
+		} else if (attack > 0.0f && f->punch_t < attack) {
 			amount = vfx_ease(VFX_EASE_OUT_CUBIC, f->punch_t / attack);
 		} else {
 			amount = 1.0f - vfx_ease(f->zoom_easing, (f->punch_t - attack) / (total - attack));

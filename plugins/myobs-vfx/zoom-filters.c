@@ -2,7 +2,8 @@
  * myobs Scale to Sound and Mouse Zoom filters.
  *
  *  - Scale to Sound: the source grows and shrinks with the loudness (or the beat) of an
- *    audio source, around a chosen pivot.
+ *    audio source, around a chosen pivot. In "Kick drum hits" mode it punches in instantly on
+ *    the frame of each kick, by the kick's strength, and eases back out over the decay time.
  *  - Mouse Zoom: for display / window / game captures. Zooms in on a hotkey or while a mouse
  *    button is held and smoothly follows the mouse, with a dead zone so small movements do
  *    not pan the view.
@@ -91,6 +92,7 @@ static void *ss_create(obs_data_t *settings, obs_source_t *context)
 	f->context = context;
 	f->scale = 1.0f;
 	vfx_audio_init(&f->audio);
+	vfx_audio_set_owner(&f->audio, context);
 	obs_enter_graphics();
 	f->tr_in = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	f->tr_out = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
@@ -113,12 +115,15 @@ static void ss_destroy(void *data)
 static void ss_tick(void *data, float seconds)
 {
 	struct scale_sound *f = data;
-	vfx_audio_tick(&f->audio, seconds, &f->value);
+	const bool hit = vfx_audio_tick(&f->audio, seconds, &f->value);
 	f->scale = f->min_scale + (f->max_scale - f->min_scale) * vfx_clamp01(f->value);
 
 	static int log_on = -1;
 	if (log_on < 0)
 		log_on = getenv("MYOBS_VFX_ZOOM_LOG") ? 1 : 0;
+	if (log_on && hit)
+		blog(LOG_INFO, "[myobs-vfx] scale to sound '%s': kick %.3f scale %.3f", obs_source_get_name(f->context),
+		     f->audio.hit_strength, f->scale);
 	if (log_on) {
 		f->log_t += seconds;
 		if (f->log_t >= 0.25f) {
@@ -191,6 +196,7 @@ static void ss_defaults(obs_data_t *s)
 {
 	vfx_audio_defaults(s);
 	obs_data_set_default_bool(s, "ar_enabled", true);
+	obs_data_set_default_int(s, "ar_react", VFX_REACT_FULL);
 	obs_data_set_default_int(s, "ar_response", VFX_AUDIO_LEVEL);
 	obs_data_set_default_int(s, "ar_band", VFX_AUDIO_FULL);
 	obs_data_set_default_double(s, "ar_smooth", 120.0);
