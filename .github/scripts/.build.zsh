@@ -157,6 +157,7 @@ build() {
         -configuration ${config}
         -parallelizeTargets
         -hideShellScriptEnvironment
+        -IDEBuildingContinueBuildingAfterErrors=YES
         build
       )
 

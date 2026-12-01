@@ -42,6 +42,15 @@ macro(check_obs_websocket)
   endif()
 endmacro()
 
+# myobs: myobs code is built warning-clean with MSVC (/WX); clang and gcc warn about more (-Wcomma,
+# -Wshorten-64-to-32, ...). Keep those as warnings on macOS / Linux instead of failing the build.
+function(myobs_relax_warnings target)
+  if(NOT OS_WINDOWS)
+    set_target_properties(${target} PROPERTIES COMPILE_WARNING_AS_ERROR OFF XCODE_ATTRIBUTE_GCC_TREAT_WARNINGS_AS_ERRORS NO)
+    target_compile_options(${target} PRIVATE -Wno-error)
+  endif()
+endfunction()
+
 # Add plugins in alphabetical order to retain order in IDE projects
 add_core_module(
     aja

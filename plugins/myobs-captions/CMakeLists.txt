@@ -115,6 +115,7 @@ configure_file(cmake/windows/obs-module.rc.in myobs-captions.rc)
 target_sources(myobs-captions PRIVATE myobs-captions.rc)
 
 set_target_properties_obs(myobs-captions PROPERTIES FOLDER plugins PREFIX "")
+myobs_relax_warnings(myobs-captions)
 
 # default model into the module data folder (models/), rundir and install
 set(_cap_dest "${OBS_PLUGIN_DESTINATION}/myobs-captions/data/models")

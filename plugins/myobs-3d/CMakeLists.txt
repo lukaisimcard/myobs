@@ -48,3 +48,4 @@ if(OS_WINDOWS)
 endif()
 
 set_target_properties_obs(myobs-3d PROPERTIES FOLDER plugins PREFIX "" AUTOMOC ON)
+myobs_relax_warnings(myobs-3d)

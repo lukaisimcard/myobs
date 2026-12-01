@@ -25,3 +25,4 @@ if(OS_WINDOWS)
 endif()
 
 set_target_properties_obs(myobs-sources PROPERTIES FOLDER plugins PREFIX "")
+myobs_relax_warnings(myobs-sources)

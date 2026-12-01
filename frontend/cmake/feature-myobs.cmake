@@ -36,3 +36,9 @@ target_sources(
     myobs/MyobsThemeEditor.cpp
     myobs/MyobsThemeEditor.hpp
 )
+
+# myobs: see myobs_relax_warnings in plugins/CMakeLists.txt
+if(NOT OS_WINDOWS)
+  file(GLOB _myobs_frontend_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/myobs/*.cpp")
+  set_source_files_properties(${_myobs_frontend_sources} PROPERTIES COMPILE_OPTIONS -Wno-error)
+endif()

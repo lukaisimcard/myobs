@@ -27,3 +27,4 @@ if(OS_WINDOWS)
 endif()
 
 set_target_properties_obs(myobs-tools PROPERTIES FOLDER plugins PREFIX "" AUTOMOC ON)
+myobs_relax_warnings(myobs-tools)

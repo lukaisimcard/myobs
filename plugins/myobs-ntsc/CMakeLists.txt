@@ -73,3 +73,4 @@ configure_file(cmake/windows/obs-module.rc.in myobs-ntsc.rc)
 target_sources(myobs-ntsc PRIVATE myobs-ntsc.rc)
 
 set_target_properties_obs(myobs-ntsc PROPERTIES FOLDER plugins PREFIX "")
+myobs_relax_warnings(myobs-ntsc)

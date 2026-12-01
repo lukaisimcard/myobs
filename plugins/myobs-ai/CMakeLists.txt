@@ -159,6 +159,7 @@ configure_file(cmake/windows/obs-module.rc.in myobs-ai.rc)
 target_sources(myobs-ai PRIVATE myobs-ai.rc)
 
 set_target_properties_obs(myobs-ai PROPERTIES FOLDER plugins PREFIX "")
+myobs_relax_warnings(myobs-ai)
 
 # Runtime DLLs next to the plugin DLL (build folder, rundir and install), models into data/models.
 set(_ai_dest "${OBS_PLUGIN_DESTINATION}/myobs-ai")
