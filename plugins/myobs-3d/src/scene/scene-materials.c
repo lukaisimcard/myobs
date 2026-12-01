@@ -9,18 +9,28 @@
 #include <util/bmem.h>
 #include <util/dstr.h>
 #include <ctype.h>
+#include <math.h>
 
 static bool str_eq(const char *a, const char *b)
 {
 	return (a ? a : "")[0] == (b ? b : "")[0] && strcmp(a ? a : "", b ? b : "") == 0;
 }
 
+/* libobs vec3/vec4_close skip fabs (any negative difference counts as close): compare per component */
+static bool f_close(float a, float b)
+{
+	return fabsf(a - b) <= 1e-5f;
+}
+
 bool m3d_material_equal(const struct m3d_material *a, const struct m3d_material *b)
 {
-	return vec4_close(&a->base_color, &b->base_color, 1e-5f) && str_eq(a->base_tex, b->base_tex) &&
+	return f_close(a->base_color.x, b->base_color.x) && f_close(a->base_color.y, b->base_color.y) &&
+	       f_close(a->base_color.z, b->base_color.z) && f_close(a->base_color.w, b->base_color.w) &&
+	       str_eq(a->base_tex, b->base_tex) &&
 	       str_eq(a->normal_tex, b->normal_tex) && a->normal_scale == b->normal_scale &&
 	       a->metallic == b->metallic && a->roughness == b->roughness &&
-	       vec3_close(&a->emissive, &b->emissive, 1e-5f) && a->emissive_strength == b->emissive_strength &&
+	       f_close(a->emissive.x, b->emissive.x) && f_close(a->emissive.y, b->emissive.y) &&
+	       f_close(a->emissive.z, b->emissive.z) && a->emissive_strength == b->emissive_strength &&
 	       a->alpha_mode == b->alpha_mode && a->alpha_cutoff == b->alpha_cutoff &&
 	       a->double_sided == b->double_sided && a->unlit == b->unlit;
 }
@@ -386,6 +396,9 @@ void m3d_materials_after_load(m3d_scene *s, bool had_library)
 			e = add_entry(s, 0, "Material", &n->mesh.material);
 		n->mesh.material_id = e->id;
 	}
+	if (!had_library)
+		blog(LOG_INFO, "[myobs-3d] materials: migrated old save, %zu library material(s)",
+		     s->materials.num - first_new);
 	s->mat_dirty = true;
 }
 
