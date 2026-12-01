@@ -510,6 +510,28 @@ static float shadow_code(float strength)
 	return 2.0f * floorf((1.0f - m3d_clampf(strength, 0.0f, 1.0f)) * 15.0f + 0.5f);
 }
 
+/* library material on an imported model slot: its values win, the model's textures stay unless the
+ * library entry names its own image files */
+static void apply_library_material(struct rmat *o, const struct m3d_material *m, bool normal_maps)
+{
+	struct rmat lib;
+	resolve_node_material(&lib, m, normal_maps);
+	if (lib.tex)
+		o->tex = lib.tex;
+	if (lib.ntex)
+		o->ntex = lib.ntex;
+	o->color = lib.color;
+	o->metallic = lib.metallic;
+	o->rough = lib.rough;
+	o->cutoff = lib.cutoff;
+	o->unlit = lib.unlit;
+	o->nscale = lib.nscale;
+	o->emissive = lib.emissive;
+	o->blend = lib.blend;
+	o->shadow_cutoff = lib.shadow_cutoff;
+	o->double_sided = lib.double_sided;
+}
+
 static float view_depth(const struct m3d_view *v, const struct matrix4 *w)
 {
 	struct vec3 p, d;
@@ -529,7 +551,7 @@ static void add_mesh_items(m3d_renderer *r, struct m3d_node *n, const struct m3d
 	struct rmat over;
 	bool use_over = n->mesh.primitive != M3D_PRIM_ASSET || n->mesh.material_override;
 	if (use_over)
-		resolve_node_material(&over, &n->mesh.material, r->quality.normal_maps);
+		resolve_node_material(&over, n->mesh.mat_rt ? n->mesh.mat_rt : &n->mesh.material, r->quality.normal_maps);
 	uint32_t count = a->num_nodes ? a->num_nodes : a->num_meshes;
 	for (uint32_t k = 0; k < count; k++) {
 		int mi = a->num_nodes ? a->nodes[k].mesh : (int)k;
@@ -555,6 +577,10 @@ static void add_mesh_items(m3d_renderer *r, struct m3d_node *n, const struct m3d
 				it->m = over;
 			else
 				resolve_asset_material(&it->m, a, mesh->subs[s].material, r->quality.normal_maps);
+			if (!use_over && mesh->subs[s].material >= 0 && (size_t)mesh->subs[s].material < n->mesh.mat_slots.num &&
+			    n->mesh.mat_slots.array[mesh->subs[s].material].rt)
+				apply_library_material(&it->m, n->mesh.mat_slots.array[mesh->subs[s].material].rt,
+						       r->quality.normal_maps);
 			it->m.cast = n->mesh.cast_shadows;
 			it->m.receive = n->mesh.receive_shadows;
 			it->m.shadow_code = shadow_code(n->mesh.shadow_strength);

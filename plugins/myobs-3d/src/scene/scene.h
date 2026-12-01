@@ -78,6 +78,12 @@ struct m3d_material {
 	bool unlit; /* no lighting, base color * texture only */
 };
 
+/* asset material slot: library entry (0 = the asset's own material) + runtime resolved pointer */
+struct m3d_mat_slot {
+	uint32_t id;
+	const struct m3d_material *rt;
+};
+
 struct m3d_transform {
 	struct vec3 pos;
 	struct quat rot;
@@ -89,7 +95,10 @@ struct m3d_mesh_data {
 	char *asset_path;       /* when primitive == M3D_PRIM_ASSET (absolute or relative to the config dir) */
 	int segments;           /* tessellation for sphere/cylinder/cone/torus, default 32 */
 	bool material_override; /* assets: replace all asset materials with .material */
-	struct m3d_material material; /* primitives always use it */
+	struct m3d_material material; /* primitives always use it (fallback when material_id is 0) */
+	m3d_id material_id;     /* scene material library entry (0 = use .material inline) */
+	DARRAY(struct m3d_mat_slot) mat_slots; /* assets: library material per asset material index */
+	const struct m3d_material *mat_rt; /* runtime: resolved material, rebuilt by m3d_scene_update_world */
 	bool cast_shadows;      /* true */
 	bool receive_shadows;   /* true */
 	float shadow_strength;  /* 0..1 darkness of the shadow this object casts, default 1 */
@@ -183,6 +192,7 @@ enum m3d_change {
 	M3D_CHANGE_NODE = 1 << 0,      /* properties / transform of one node (id given) */
 	M3D_CHANGE_STRUCTURE = 1 << 1, /* add / remove / reparent / reorder */
 	M3D_CHANGE_ENV = 1 << 2,       /* environment / quality / active camera */
+	M3D_CHANGE_MATERIAL = 1 << 3,  /* material library (id = 0) */
 	M3D_CHANGE_ALL = 0xff,
 };
 
@@ -204,6 +214,9 @@ struct m3d_scene {
 	uint32_t pending_flags;
 	m3d_id pending_id;
 	obs_source_t *owner;             /* weak, the 3D Scene source (may be NULL) */
+	DARRAY(struct m3d_material_entry *) materials; /* shared material library (scene-materials.c) */
+	m3d_id next_material_id;
+	bool mat_dirty;                  /* mesh mat_rt pointers need a rebuild */
 };
 
 /* ---- lifetime / locking ---- */
@@ -263,6 +276,46 @@ obs_data_t *m3d_scene_save(m3d_scene *s);               /* caller releases */
 void m3d_scene_load(m3d_scene *s, obs_data_t *data);     /* replaces everything */
 char *m3d_scene_to_json(m3d_scene *s);                   /* bfree */
 bool m3d_scene_from_json(m3d_scene *s, const char *json);
+
+/* ---- shared material library (scene-materials.c, inside the lock) ----
+ * Mesh nodes reference library entries by material_id. Editing an entry changes every user. */
+struct m3d_material_entry {
+	m3d_id id;
+	char *name;
+	struct m3d_material mat;
+};
+struct m3d_material_entry *m3d_scene_get_material(m3d_scene *s, m3d_id id);
+size_t m3d_scene_material_count(m3d_scene *s);
+struct m3d_material_entry *m3d_scene_material_at(m3d_scene *s, size_t i);
+/* src NULL = defaults, name NULL = "Material" (made unique). Returns the new id. */
+m3d_id m3d_scene_add_material(m3d_scene *s, const char *name, const struct m3d_material *src);
+m3d_id m3d_scene_duplicate_material(m3d_scene *s, m3d_id id);
+void m3d_scene_rename_material(m3d_scene *s, m3d_id id, const char *name);
+/* users fall back to their own default material */
+bool m3d_scene_remove_material(m3d_scene *s, m3d_id id);
+size_t m3d_scene_material_users(m3d_scene *s, m3d_id id);
+/* mat 0 unlinks (the node keeps a private copy of the material it had) */
+bool m3d_node_set_material(m3d_scene *s, m3d_id node, m3d_id mat);
+/* the node gets its own library copy if the material is shared (or inline). Returns the id. */
+m3d_id m3d_node_make_single_user(m3d_scene *s, m3d_id node);
+/* material a mesh node draws with (library entry or the inline one) */
+const struct m3d_material *m3d_node_material(m3d_scene *s, const struct m3d_node *n);
+/* entry settings: material keys + id, name, users (get only) */
+obs_data_t *m3d_material_get_settings(m3d_scene *s, m3d_id id);
+void m3d_material_update(m3d_scene *s, m3d_id id, obs_data_t *settings);
+/* asset nodes: one library entry per asset material (reused when identical), no-op once assigned */
+void m3d_scene_import_asset_materials(m3d_scene *s, struct m3d_node *n, const void *asset);
+obs_data_t *m3d_material_to_data(const struct m3d_material *m);
+void m3d_material_from_data(struct m3d_material *m, obs_data_t *d);
+bool m3d_material_equal(const struct m3d_material *a, const struct m3d_material *b);
+/* internal hooks (scene.c / scene-io.c) */
+void m3d_materials_free(m3d_scene *s);
+void m3d_materials_rebuild_cache(m3d_scene *s);
+void m3d_materials_save(m3d_scene *s, obs_data_t *scene_data);
+void m3d_materials_load(m3d_scene *s, obs_data_t *scene_data); /* before the nodes */
+void m3d_materials_after_load(m3d_scene *s, bool had_library); /* migrates inline materials */
+void m3d_mesh_materials_save(m3d_scene *s, const struct m3d_node *n, obs_data_t *d);
+void m3d_mesh_materials_load(struct m3d_node *n, obs_data_t *d);
 
 /* defaults */
 void m3d_material_default(struct m3d_material *m);

@@ -1,5 +1,6 @@
 /* myobs 3D Studio: undo stack, editor state and commands. */
 #include "ed-editor.hpp"
+#include "ed-materials.hpp"
 
 #include <QMenu>
 #include <QFileDialog>
@@ -351,6 +352,7 @@ void Editor::centerWhenLoaded(m3d_id id, int tries)
 			QTimer::singleShot(50, this, [this, id, tries]() { centerWhenLoaded(id, tries + 1); });
 		return;
 	}
+	ImportModelMaterials(this, id); /* the model's materials join the shared library */
 	V3 off((mn.x + mx.x) * 0.5f, mn.y, (mn.z + mx.z) * 0.5f);
 	if (std::fabs(off.x) > 1e-4f || std::fabs(off.y) > 1e-4f || std::fabs(off.z) > 1e-4f) {
 		x.pos = V3(x.pos.x - off.x, x.pos.y - off.y, x.pos.z - off.z);

@@ -1,5 +1,6 @@
 /* myobs 3D Studio: Outliner (scene tree) and Properties panel. */
 #include "ed-editor.hpp"
+#include "ed-materials.hpp"
 
 #include <QHeaderView>
 #include <QDropEvent>
@@ -884,6 +885,7 @@ void PropertiesPanel::buildMaterial(QVBoxLayout *l, const NodeInfo &n)
 {
 	if (n.kind != M3D_NODE_MESH)
 		return;
+	BuildMaterialPicker(this, ed_, l, n.id); /* shared library material (ed-materials.cpp) */
 	QFormLayout *f = group(l, "Studio.Material");
 	FormBuilder fb{this, ed_, f, false, n.id};
 	const char *img = "Images (*.png *.jpg *.jpeg *.bmp *.tga *.webp);;All files (*.*)";

@@ -9,7 +9,9 @@
  *           material_override, cast_shadows, receive_shadows, shadow_strength, shadow_only, material {...}
  *   material: base_color {x,y,z,w}, base_tex, normal_tex, normal_scale, metallic, roughness,
  *           emissive {x,y,z}, emissive_strength, alpha_mode ("opaque"|"mask"|"blend"), alpha_cutoff,
- *           double_sided, unlit
+ *           double_sided, unlit (mesh "material" is the resolved one: library entry or inline)
+ *           material_id (library entry, 0 = inline), material_slots [ids] (assets, per asset material),
+ *           material_name (get only)
  *   layer:  source, width, alpha, two_sided, billboard, curve, lit, opacity, cast_shadows, shadow_cutoff,
  *           receive_shadows, shadow_strength, shadow_only
  *   light:  light_type ("directional"|"point"|"spot"), color {x,y,z}, intensity, range, inner_cone,
@@ -20,7 +22,9 @@
  *   ambient {x,y,z}, ambient_intensity, fog_mode ("off"|"linear"|"exp"|"exp2"), fog_color, fog_start,
  *   fog_end, fog_density, shadows, shadow_size, shadow_bias, shadow_pcf, shadow_distance,
  *   aa ("none"|"fxaa"|"ssaa2"), normal_maps, max_lights, active_camera (int)
- * Scene: { version: 1, next_id, env {...}, nodes: [ node settings in tree order (parents first) ] }
+ * Scene: { version: 2, next_id, env {...}, materials: [ {id, name, material keys} ],
+ *         nodes: [ node settings in tree order (parents first) ] }
+ * Version 1 saves have no "materials": inline mesh materials are migrated into the library on load.
  */
 #include "scene.h"
 #include "m3d-math.h"
@@ -132,9 +136,10 @@ static obs_data_t *node_save(m3d_scene *s, const struct m3d_node *n)
 		obs_data_set_bool(d, "receive_shadows", m->receive_shadows);
 		obs_data_set_double(d, "shadow_strength", m->shadow_strength);
 		obs_data_set_bool(d, "shadow_only", m->shadow_only);
-		obs_data_t *md = material_save(&m->material);
+		obs_data_t *md = material_save(m3d_node_material(s, n));
 		obs_data_set_obj(d, "material", md);
 		obs_data_release(md);
+		m3d_mesh_materials_save(s, n, d);
 		break;
 	}
 	case M3D_NODE_LAYER: {
@@ -216,6 +221,7 @@ static void node_load(struct m3d_node *n, obs_data_t *d)
 			material_load(&m->material, md);
 			obs_data_release(md);
 		}
+		m3d_mesh_materials_load(n, d);
 		break;
 	}
 	case M3D_NODE_LAYER: {
@@ -286,7 +292,23 @@ void m3d_node_update(m3d_scene *s, m3d_id id, obs_data_t *settings)
 	m3d_scene_lock(s);
 	struct m3d_node *n = m3d_scene_get_node(s, id);
 	if (n && settings) {
+		m3d_id old_mat = n->kind == M3D_NODE_MESH ? n->mesh.material_id : 0;
+		struct m3d_material_entry *old_e = m3d_scene_get_material(s, old_mat);
+		if (old_e && HAS(settings, "material_id") && !obs_data_get_int(settings, "material_id")) {
+			/* unlink: keep a private copy of the shared material */
+			m3d_material_free(&n->mesh.material);
+			m3d_material_copy(&n->mesh.material, &old_e->mat);
+		}
 		node_load(n, settings);
+		if (n->kind == M3D_NODE_MESH) {
+			if (n->mesh.material_id && !m3d_scene_get_material(s, n->mesh.material_id))
+				n->mesh.material_id = old_mat;
+			struct m3d_material_entry *e = m3d_scene_get_material(s, n->mesh.material_id);
+			obs_data_t *md = obs_data_get_obj(settings, "material");
+			if (e && md) /* material edits go to the shared library entry (all users change) */
+				m3d_material_update(s, e->id, md);
+			obs_data_release(md);
+		}
 		if (n->kind == M3D_NODE_CAMERA && HAS(settings, "active") && obs_data_get_bool(settings, "active"))
 			s->active_camera = n->id;
 		m3d_scene_changed(s, M3D_CHANGE_NODE, id);
@@ -386,8 +408,9 @@ obs_data_t *m3d_scene_save(m3d_scene *s)
 {
 	m3d_scene_lock(s);
 	obs_data_t *d = obs_data_create();
-	obs_data_set_int(d, "version", 1);
+	obs_data_set_int(d, "version", 2);
 	obs_data_set_int(d, "next_id", s->next_id);
+	m3d_materials_save(s, d);
 	obs_data_t *env = env_save(s);
 	obs_data_set_obj(d, "env", env);
 	obs_data_release(env);
@@ -415,6 +438,7 @@ void m3d_scene_load(m3d_scene *s, obs_data_t *data)
 			env_load(s, env);
 			obs_data_release(env);
 		}
+		m3d_materials_load(s, data);
 		obs_data_array_t *arr = obs_data_get_array(data, "nodes");
 		size_t cnt = obs_data_array_count(arr);
 		for (size_t i = 0; i < cnt; i++) {
@@ -441,6 +465,7 @@ void m3d_scene_load(m3d_scene *s, obs_data_t *data)
 		if (next > s->next_id)
 			s->next_id = next;
 	}
+	m3d_materials_after_load(s, data && HAS(data, "materials"));
 	if (s->active_camera) {
 		struct m3d_node *c = m3d_scene_get_node(s, s->active_camera);
 		if (!c || c->kind != M3D_NODE_CAMERA)
@@ -466,4 +491,15 @@ bool m3d_scene_from_json(m3d_scene *s, const char *json)
 	m3d_scene_load(s, d);
 	obs_data_release(d);
 	return true;
+}
+
+obs_data_t *m3d_material_to_data(const struct m3d_material *m)
+{
+	return material_save(m);
+}
+
+void m3d_material_from_data(struct m3d_material *m, obs_data_t *d)
+{
+	if (d)
+		material_load(m, d);
 }

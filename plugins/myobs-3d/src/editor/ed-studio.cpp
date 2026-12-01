@@ -1,6 +1,7 @@
 /* myobs 3D Studio window (standalone top-level app window), module hooks, the main-preview
  * camera navigation proc and the MYOBS_3D_STUDIO_TEST hook. */
 #include "ed-editor.hpp"
+#include "ed-materials.hpp"
 #include "editor.h"
 
 #include <QAction>
@@ -77,6 +78,7 @@ StudioWindow::StudioWindow(obs_source_t *src) : QMainWindow(nullptr)
 	splitDockWidget(outDock, propDock, Qt::Vertical);
 	resizeDocks({outDock, propDock}, {260, 600}, Qt::Vertical);
 	resizeDocks({outDock}, {380}, Qt::Horizontal);
+	CreateMaterialsDock(this, ed_.get(), outDock, vp_, outliner_); /* shared materials, Ctrl+L, drops */
 
 	status_ = new QLabel(this);
 	status_->setTextInteractionFlags(Qt::NoTextInteraction);
@@ -967,6 +969,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 				QObject::connect(g_toolsAction, &QAction::triggered, []() { OpenStudio(nullptr); });
 			}
 		}
+		MaterialsTestHook();
 		const char *test = getenv("MYOBS_3D_STUDIO_TEST");
 		if (test && *test) {
 			std::string dir = test;

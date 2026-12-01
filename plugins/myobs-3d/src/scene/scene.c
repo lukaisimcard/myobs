@@ -185,6 +185,7 @@ static void node_free(struct m3d_node *n)
 	case M3D_NODE_MESH:
 		bfree(n->mesh.asset_path);
 		m3d_material_free(&n->mesh.material);
+		da_free(n->mesh.mat_slots);
 		break;
 	case M3D_NODE_LAYER:
 		bfree(n->layer.source);
@@ -202,6 +203,7 @@ void m3d_scene_clear(m3d_scene *s)
 		node_free(s->nodes.array[i]);
 	da_free(s->nodes);
 	da_free(s->roots);
+	m3d_materials_free(s);
 	s->active_camera = 0;
 	m3d_scene_changed(s, M3D_CHANGE_ALL, 0);
 	m3d_scene_unlock(s);
@@ -215,6 +217,7 @@ void m3d_scene_release(m3d_scene *s)
 		node_free(s->nodes.array[i]);
 	da_free(s->nodes);
 	da_free(s->roots);
+	m3d_materials_free(s);
 	bfree(s->env.bg_source);
 	signal_handler_destroy(s->sig);
 	pthread_mutex_destroy(&s->mutex);
@@ -252,6 +255,8 @@ void m3d_scene_unlock(m3d_scene *s)
 void m3d_scene_changed(m3d_scene *s, uint32_t flags, m3d_id id)
 {
 	s->revision++;
+	if (flags & (M3D_CHANGE_NODE | M3D_CHANGE_STRUCTURE | M3D_CHANGE_MATERIAL))
+		s->mat_dirty = true;
 	if (s->pending_flags && s->pending_id != id)
 		id = 0; /* several nodes changed */
 	s->pending_flags |= flags;
@@ -532,6 +537,8 @@ static m3d_id dup_rec(m3d_scene *s, struct m3d_node *src, m3d_id parent, int ind
 		n->mesh = src->mesh;
 		n->mesh.asset_path = src->mesh.asset_path ? bstrdup(src->mesh.asset_path) : NULL;
 		m3d_material_copy(&n->mesh.material, &src->mesh.material);
+		memset(&n->mesh.mat_slots, 0, sizeof(n->mesh.mat_slots));
+		da_copy(n->mesh.mat_slots, src->mesh.mat_slots);
 		break;
 	case M3D_NODE_LAYER:
 		n->layer = src->layer;
@@ -657,6 +664,8 @@ static void world_rec(m3d_scene *s, m3d_id id, const struct matrix4 *parent, int
 
 void m3d_scene_update_world(m3d_scene *s)
 {
+	if (s->mat_dirty)
+		m3d_materials_rebuild_cache(s);
 	if (s->world_rev == s->revision)
 		return;
 	for (size_t i = 0; i < s->roots.num; i++)
