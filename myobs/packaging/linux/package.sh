@@ -62,7 +62,8 @@ for p in libqwayland-generic.so libqwayland-egl.so; do
   if find /usr/lib -path "*qt6/plugins/platforms/$p" 2>/dev/null | grep -q .; then WAYLAND="${WAYLAND:+$WAYLAND;}$p"; fi
 done
 [ -z "$WAYLAND" ] || export EXTRA_PLATFORM_PLUGINS="$WAYLAND"
-export EXTRA_QT_MODULES="svg"
+# svg icon/image plugins (qt6-svg-plugins) only if installed, else the qt plugin aborts
+if find /usr/lib -path "*qt6/plugins/iconengines/libqsvgicon.so" 2>/dev/null | grep -q .; then export EXTRA_QT_MODULES="svg"; fi
 
 # libraries of plugins (dlopen'ed, so linuxdeploy cannot see them from the executable).
 # CEF (obs-browser, libcef and its GL/Vulkan libs) keeps its own $ORIGIN rpath and is not touched.

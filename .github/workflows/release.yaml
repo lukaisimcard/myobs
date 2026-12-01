@@ -186,7 +186,7 @@ jobs:
 
       - name: Package AppImage and deb 📀
         run: |
-          sudo apt-get install -y --no-install-recommends file desktop-file-utils patchelf squashfs-tools || true
+          (sudo apt-get update -q && sudo apt-get install -y --no-install-recommends file desktop-file-utils patchelf squashfs-tools qt6-svg-plugins qt6-wayland) || true
           bash myobs/packaging/linux/package.sh '${{ needs.setup.outputs.version }}' build_ubuntu
 
       - name: Upload Artifacts 📡
