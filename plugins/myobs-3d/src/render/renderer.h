@@ -50,8 +50,26 @@ struct m3d_fx {
 	gs_eparam_t *l_pos, *l_dir, *l_col, *l_par, *light_count, *ambient, *fog_col, *fog_par;
 	gs_eparam_t *sh_tex0, *sh_tex1, *sh_vp0, *sh_vp1, *sh_par0, *sh_par1;
 	gs_eparam_t *image, *bg_top, *bg_bottom, *texel, *line_color;
+	/* effects (fx-render.c) */
+	gs_eparam_t *depth_tex, *noise_tex, *fx_inv, *fx_fwd, *fx_cr, *fx_cu, *fx_p0, *fx_p1, *fx_p2, *fx_p3, *fx_c0,
+		*fx_c1;
 };
 struct m3d_fx *m3d_fx(void);
+
+/* effect volumes / particle emitters collected for one frame (mesh nodes with fx.type != NONE) */
+struct m3d_fx_item {
+	struct matrix4 world;
+	struct m3d_fxdata fx;
+	int prim;    /* volume shape: cube (box), sphere, cylinder-like */
+	float depth; /* view distance, back to front */
+	m3d_id id;
+};
+/* draws the items (sorted back to front in place) over the current target. depth = R32F view depth of the
+ * opaque scene (NULL = nothing in front). Light / ambient params must already be set. */
+void m3d_fxr_render(struct m3d_fx *fx, struct m3d_fx_item *items, size_t n, const struct m3d_view *v,
+		    gs_texture_t *depth, double time, uint32_t *draw_calls);
+gs_texture_t *m3d_fxr_far_depth(void);
+void m3d_fxr_free(void);
 
 /* D3D11 HLSL reads matrices column-major and libobs uploads them as-is (it transposes only its own ViewProj),
  * so custom float4x4 params are transposed here for mul(float4(p, 1), M) row-vector math. */

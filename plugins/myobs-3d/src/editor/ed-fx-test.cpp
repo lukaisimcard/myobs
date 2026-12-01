@@ -1,0 +1,212 @@
+/* MYOBS_3D_FX_TEST=<dir>: effects test. Opens the Studio, builds a small scene (ground, cubes, a light,
+ * an active camera), then for each group of effect presets adds them through Editor::addEffect, waits a
+ * few frames (the effects animate) and saves the 3D output (dir/fx-<group>.png). Also checks that a
+ * mesh converts to fog and back, that picking prefers the solid cube inside a fog box, and that a
+ * save / load round trip keeps the effect settings. */
+#include "ed-editor.hpp"
+
+#include <QApplication>
+#include <QImage>
+#include <QPointer>
+#include <QTimer>
+#include <obs-module.h>
+#include <util/platform.h>
+#include <memory>
+#include <vector>
+
+namespace ed {
+
+static void fxSaveImage(obs_source_t *src, const std::string &path)
+{
+	uint32_t w = obs_source_get_width(src), h = obs_source_get_height(src);
+	if (!w || !h)
+		return;
+	QImage img((int)w, (int)h, QImage::Format_ARGB32);
+	bool ok = false;
+	obs_enter_graphics();
+	gs_texrender_t *tr = gs_texrender_create(GS_BGRA, GS_ZS_NONE);
+	gs_stagesurf_t *st = gs_stagesurface_create(w, h, GS_BGRA);
+	if (gs_texrender_begin(tr, w, h)) {
+		struct vec4 bg;
+		vec4_zero(&bg);
+		gs_clear(GS_CLEAR_COLOR, &bg, 1.0f, 0);
+		gs_ortho(0.0f, (float)w, 0.0f, (float)h, -100.0f, 100.0f);
+		obs_source_video_render(src);
+		gs_texrender_end(tr);
+		gs_stage_texture(st, gs_texrender_get_texture(tr));
+		uint8_t *data;
+		uint32_t ls;
+		if (gs_stagesurface_map(st, &data, &ls)) {
+			for (uint32_t y = 0; y < h; y++)
+				memcpy(img.scanLine((int)y), data + (size_t)y * ls, (size_t)w * 4);
+			gs_stagesurface_unmap(st);
+			ok = true;
+		}
+	}
+	gs_stagesurface_destroy(st);
+	gs_texrender_destroy(tr);
+	obs_leave_graphics();
+	if (ok) {
+		img.convertToFormat(QImage::Format_RGB32).save(QString::fromStdString(path));
+		blog(LOG_INFO, "[myobs-3d] fx test: saved %s (%ux%u)", path.c_str(), w, h);
+	}
+}
+
+static void logFx(Editor *ed, m3d_id id, const char *what)
+{
+	m3d_scene *s = ed->doc.scene();
+	Lock l(s);
+	m3d_node *n = m3d_scene_get_node(s, id);
+	if (!n)
+		return;
+	const struct m3d_fxdata &f = n->mesh.fx;
+	blog(LOG_INFO,
+	     "[myobs-3d] fx test: %s '%s' type %d preset %d density %.2f intensity %.2f speed %.2f count %d life %.2f size %.3f",
+	     what, n->name, f.type, f.preset, f.density, f.intensity, f.speed, f.count, f.lifetime, f.size);
+}
+
+static void runFxTest(const std::string &dir)
+{
+	os_mkdirs(dir.c_str());
+	StudioWindow *w = OpenStudio(nullptr);
+	if (!w) {
+		blog(LOG_WARNING, "[myobs-3d] fx test: could not open the Studio");
+		return;
+	}
+	w->resize(1500, 900);
+	QPointer<StudioWindow> pw(w);
+	Editor *ed = w->editor();
+	Viewport *vp = w->viewport();
+
+	/* base scene */
+	ed->cursor = V3(0, 0, 0);
+	m3d_id ground = ed->addPrimitive(M3D_PRIM_PLANE);
+	Xf x;
+	ed->doc.local(ground, x);
+	x.scl = V3(14, 1, 14);
+	ed->doc.setLocal(ground, x);
+	ed->cursor = V3(-2.5f, 0.5f, 0);
+	m3d_id cube = ed->addPrimitive(M3D_PRIM_CUBE);
+	ed->cursor = V3(2.5f, 0.5f, -1);
+	ed->addPrimitive(M3D_PRIM_SPHERE);
+	ed->cursor = V3();
+	ed->addLight(M3D_LIGHT_DIRECTIONAL);
+	vec3_set(&vp->nav.target, 0, 1.2f, 0);
+	vp->nav.distance = 11;
+	vp->nav.yaw = 20;
+	vp->nav.pitch = 18;
+	m3d_id cam = ed->addCamera();
+	ed->setActiveCamera(cam);
+	ed->commit("fx test scene");
+
+	struct Group {
+		const char *name;
+		std::vector<std::pair<const char *, V3>> items;
+	};
+	auto groups = std::make_shared<std::vector<Group>>(std::vector<Group>{
+		{"none", {}},
+		{"fog", {{"fog", V3(0, 0, 0)}}},
+		{"mist", {{"mist", V3(0, 0, 0)}}},
+		{"smoke-fire", {{"fire", V3(-1.2f, 0, 1.5f)}, {"smoke", V3(1.2f, 0, 1.5f)}, {"torch", V3(0, 0, 3)}}},
+		{"steam", {{"steam", V3(0, 0, 1.5f)}}},
+		{"sparks-embers", {{"sparks", V3(-1.2f, 0, 1.5f)}, {"embers", V3(1.2f, 0, 1.5f)}}},
+		{"snow", {{"snow", V3(0, 0, 0)}}},
+		{"rain", {{"rain", V3(0, 0, 0)}}},
+		{"dust-fireflies", {{"dust", V3(0, 0, 0)}, {"fireflies", V3(0, 0, 0)}}},
+		{"confetti-bubbles", {{"confetti", V3(0, 0, 0)}, {"bubbles", V3(0, 0, 2)}}},
+	});
+	auto idx = std::make_shared<size_t>(0);
+	auto phase = std::make_shared<int>(0);
+	auto added = std::make_shared<std::vector<m3d_id>>();
+	auto *timer = new QTimer(qApp);
+	QObject::connect(timer, &QTimer::timeout, timer, [=]() {
+		if (!pw) {
+			timer->stop();
+			timer->deleteLater();
+			return;
+		}
+		if (*idx < groups->size()) {
+			const Group &g = (*groups)[*idx];
+			if (*phase == 0) {
+				for (m3d_id id : *added)
+					ed->doc.remove(id);
+				added->clear();
+				for (auto &it : g.items) {
+					ed->cursor = it.second;
+					m3d_id id = ed->addEffect(it.first);
+					added->push_back(id);
+					logFx(ed, id, "added");
+				}
+				ed->cursor = V3();
+				ed->commit("fx group");
+				*phase = 1;
+				return;
+			}
+			/* 1.5 s later: animated state */
+			fxSaveImage(ed->doc.source(), dir + "/fx-" + g.name + ".png");
+			*phase = 0;
+			(*idx)++;
+			return;
+		}
+		/* functional checks */
+		for (m3d_id id : *added)
+			ed->doc.remove(id);
+		added->clear();
+		ed->setSelection({cube}, cube);
+		ed->setEffectSelected("fog");
+		logFx(ed, cube, "converted");
+		ed->setEffectSelected("none");
+		logFx(ed, cube, "reverted");
+
+		ed->cursor = V3(-2.5f, 0, 0);
+		m3d_id fog = ed->addEffect("smoke");
+		{
+			Xf fx;
+			ed->doc.local(fog, fx);
+			fx.scl = V3(3, 2, 3); /* box around the cube */
+			ed->doc.setLocal(fog, fx);
+		}
+		{
+			obs_data_t *d = obs_data_create(), *f = obs_data_create();
+			obs_data_set_double(f, "density", 3.25);
+			obs_data_set_int(f, "seed", 77);
+			obs_data_set_obj(d, "fx", f);
+			ed->doc.update(fog, d);
+			obs_data_release(f);
+			obs_data_release(d);
+		}
+		std::string json = ed->doc.serialize();
+		ed->doc.load(json);
+		ed->refreshCache(true);
+		logFx(ed, fog, "reloaded (expect smoke density 3.25)");
+		{
+			m3d_scene *s = ed->doc.scene();
+			struct vec3 o, dvec;
+			vec3_set(&o, -2.5f, 5.0f, 0.0f);
+			vec3_set(&dvec, 0, -1, 0);
+			struct m3d_pick_result r = {};
+			bool hit = m3d_scene_pick_ray(s, &o, &dvec, 0, &r);
+			blog(LOG_INFO, "[myobs-3d] fx test: pick through smoke hit %d id %u (cube %u, smoke %u) -> %s", hit,
+			     (unsigned)r.id, (unsigned)cube, (unsigned)fog, r.id == cube ? "OK" : "FAIL");
+			vec3_set(&o, -2.5f, 5.0f, 0.9f); /* next to the cube, through the smoke onto the floor: smoke */
+			hit = m3d_scene_pick_ray(s, &o, &dvec, 0, &r);
+			blog(LOG_INFO, "[myobs-3d] fx test: pick beside cube hit %d id %u -> %s", hit, (unsigned)r.id,
+			     r.id == fog ? "OK" : "FAIL");
+		}
+		blog(LOG_INFO, "[myobs-3d] fx test: done");
+		timer->stop();
+		timer->deleteLater();
+	});
+	timer->start(1500);
+}
+
+void FxTestHook()
+{
+	const char *dir = getenv("MYOBS_3D_FX_TEST");
+	if (dir && *dir) {
+		std::string d = dir;
+		QTimer::singleShot(2500, [d]() { runFxTest(d); });
+	}
+}
+
+} // namespace ed

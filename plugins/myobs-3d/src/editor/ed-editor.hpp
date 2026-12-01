@@ -284,6 +284,7 @@ private:
 	void buildObject(QVBoxLayout *l, const NodeInfo &n);
 	void buildData(QVBoxLayout *l, const NodeInfo &n);
 	void buildMaterial(QVBoxLayout *l, const NodeInfo &n);
+	void buildEffect(QVBoxLayout *l, const NodeInfo &n);
 	void buildWorld();
 	void writeTransform();
 };
@@ -320,6 +321,8 @@ public:
 	std::vector<m3d_id> topSelection() const;
 
 	m3d_id addPrimitive(int prim);
+	m3d_id addEffect(const char *preset);
+	void setEffectSelected(const char *preset); /* turn selected meshes into an effect ("none" = solid again) */
 	m3d_id addLight(int type);
 	m3d_id addCamera();
 	m3d_id addEmpty();
@@ -391,6 +394,7 @@ private:
 	void fileSave(bool as);
 };
 
+const std::vector<std::pair<const char *, const char *>> &FxPresetOptions(); /* fx preset key, label key */
 const char *T(const char *key); /* UI string (locale or built-in English) */
 StudioWindow *OpenStudio(obs_source_t *src); /* nullptr: selected or first 3D scene, creates one if none */
 void CollectVideoSources(std::vector<std::string> &out, obs_source_t *self);

@@ -235,6 +235,17 @@ void m3d_overlays_draw_scene(const struct m3d_overlay_ctx *c)
 				continue; /* looking through it */
 			icon_lines(selected ? sel : icons, n, c->v);
 		}
+		if (!selected && (c->flags & M3D_RENDER_ICONS) && n->kind == M3D_NODE_MESH && n->visible &&
+		    n->mesh.fx.type != M3D_FX_NONE) {
+			/* effects have no surface: show their box (resize it with the scale gizmo) */
+			const struct matrix4 *m = &n->world;
+			for (int e = 0; e < 4; e++) {
+				float a = (e & 1) ? 0.5f : -0.5f, b = (e & 2) ? 0.5f : -0.5f;
+				Lm(icons, m, -0.5f, a, b, 0.5f, a, b);
+				Lm(icons, m, a, -0.5f, b, a, 0.5f, b);
+				Lm(icons, m, a, b, -0.5f, a, b, 0.5f);
+			}
+		}
 		if (selected && (c->flags & M3D_RENDER_SELECTION) && !icon_kind) {
 			struct vec3 mn, mx;
 			if (m3d_scene_node_bounds(s, n->id, false, &mn, &mx))

@@ -986,6 +986,7 @@ static void runTest(const std::string &dir)
 static QAction *g_toolsAction = nullptr;
 void CamNavTestHook(); /* ed-camnav-test.cpp */
 void GlbCamTestHook(); /* ed-glbcam-test.cpp */
+void FxTestHook();     /* ed-fx-test.cpp */
 
 static void frontendEvent(enum obs_frontend_event event, void *)
 {
@@ -1004,6 +1005,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 		MaterialsTestHook();
 		CamNavTestHook();
 		GlbCamTestHook();
+		FxTestHook();
 		const char *test = getenv("MYOBS_3D_STUDIO_TEST");
 		if (test && *test) {
 			std::string dir = test;

@@ -234,6 +234,52 @@ m3d_id Editor::addPrimitive(int prim)
 {
 	return placeNew(doc.addPrimitive(prim, 0), "Add Mesh");
 }
+static void setFxPreset(Doc &doc, m3d_id id, const char *preset)
+{
+	obs_data_t *d = obs_data_create(), *fx = obs_data_create();
+	obs_data_set_string(fx, "preset", preset);
+	obs_data_set_obj(d, "fx", fx);
+	doc.update(id, d);
+	obs_data_release(fx);
+	obs_data_release(d);
+}
+/* effects live in a cube whose (gizmo scaled) box is the fog / fire / emitter volume */
+m3d_id Editor::addEffect(const char *preset)
+{
+	m3d_id id = doc.addPrimitive(M3D_PRIM_CUBE, 0);
+	if (!id)
+		return 0;
+	setFxPreset(doc, id, preset);
+	for (auto &o : FxPresetOptions())
+		if (!strcmp(o.first, preset))
+			doc.setName(id, T(o.second));
+	Xf x;
+	if (doc.local(id, x)) {
+		bool ground = strcmp(preset, "fog") && strcmp(preset, "mist") && strcmp(preset, "snow") &&
+			      strcmp(preset, "rain") && strcmp(preset, "dust") && strcmp(preset, "fireflies") &&
+			      strcmp(preset, "confetti");
+		/* weather / fog fill a wide area, fires and emitters a small column */
+		x.scl = ground ? V3(1.0f, 2.0f, 1.0f) : V3(6.0f, 3.0f, 6.0f);
+		x.pos = cursor + V3(0, x.scl.y * 0.5f, 0); /* sit on the cursor instead of sinking into the floor */
+		doc.setLocal(id, x);
+	}
+	commit("Add Effect");
+	setSelection({id}, id);
+	return id;
+}
+void Editor::setEffectSelected(const char *preset)
+{
+	bool any = false;
+	for (m3d_id id : selection) {
+		const NodeInfo *n = find(id);
+		if (!n || n->kind != M3D_NODE_MESH)
+			continue;
+		setFxPreset(doc, id, preset);
+		any = true;
+	}
+	if (any)
+		commit(strcmp(preset, "none") ? "Convert to Effect" : "Convert to Solid");
+}
 m3d_id Editor::addLight(int type)
 {
 	m3d_id id = doc.addLight(type, 0);
@@ -605,6 +651,15 @@ void Editor::populateAddMenu(QMenu *m, QWidget *parent)
 	}
 	QMenu *src = m->addMenu(T("Studio.AddLayer"));
 	addSourceMenu(src);
+	QMenu *fx = m->addMenu(T("Studio.Effects"));
+	for (auto &o : FxPresetOptions()) {
+		if (!strcmp(o.first, "none"))
+			continue;
+		const char *key = o.first;
+		fx->addAction(T(o.second), this, [this, key]() { addEffect(key); });
+		if (!strcmp(key, "steam") || !strcmp(key, "torch"))
+			fx->addSeparator();
+	}
 	m->addAction(T("Studio.ImportModel"), this, [this, parent]() { importModelDialog(parent); });
 	AddImportOptionsMenu(m);
 	m->addSeparator();
@@ -637,6 +692,15 @@ void Editor::populateObjectMenu(QMenu *m, QWidget *parent)
 		m3d_id id = a->id;
 		m->addSeparator();
 		m->addAction(T("Studio.SetActiveCamera"), this, [this, id]() { setActiveCamera(id); });
+	}
+	if (a && a->kind == M3D_NODE_MESH) {
+		m->addSeparator();
+		QMenu *conv = m->addMenu(T("Studio.ConvertToEffect"));
+		for (auto &o : FxPresetOptions()) {
+			const char *key = o.first;
+			conv->addAction(T(!strcmp(key, "none") ? "Studio.FxSolid" : o.second), this,
+					[this, key]() { setEffectSelected(key); });
+		}
 	}
 	if (a && a->parent) {
 		m3d_id id = a->id;

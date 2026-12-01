@@ -638,7 +638,7 @@ void PropertiesPanel::refresh(bool force)
 {
 	const NodeInfo *n = ed_->find(ed_->active);
 	m3d_id id = n ? n->id : 0;
-	int kind = n ? n->kind * 100 + n->sub : -1;
+	int kind = n ? n->kind * 100 + n->sub + n->fx * 10000 : -1;
 	if (force || id != shown_ || kind != shownKind_) {
 		shown_ = id;
 		shownKind_ = kind;
@@ -667,7 +667,7 @@ void PropertiesPanel::refresh(bool force)
 		dataLay_->addStretch(1);
 		matLay_->addStretch(1);
 		tabs_->setTabEnabled(tabs_->indexOf(dataPage_), n && n->kind != M3D_NODE_EMPTY);
-		tabs_->setTabEnabled(tabs_->indexOf(matPage_), n && n->kind == M3D_NODE_MESH);
+		tabs_->setTabEnabled(tabs_->indexOf(matPage_), n && n->kind == M3D_NODE_MESH && !n->fx);
 	}
 	loadValues();
 }
@@ -809,10 +809,13 @@ void PropertiesPanel::buildData(QVBoxLayout *l, const NodeInfo &n)
 		} else if (n.sub != M3D_PRIM_CUBE && n.sub != M3D_PRIM_PLANE) {
 			fb.integer(T("Studio.Segments"), "segments", 3, 256);
 		}
-		fb.check(T("Studio.CastShadows"), "cast_shadows");
-		fb.check(T("Studio.ReceiveShadows"), "receive_shadows");
-		fb.num(T("Studio.ShadowStrength"), "shadow_strength", 0, 1, 0.05, 2);
-		fb.check(T("Studio.ShadowOnly"), "shadow_only");
+		if (!n.fx) {
+			fb.check(T("Studio.CastShadows"), "cast_shadows");
+			fb.check(T("Studio.ReceiveShadows"), "receive_shadows");
+			fb.num(T("Studio.ShadowStrength"), "shadow_strength", 0, 1, 0.05, 2);
+			fb.check(T("Studio.ShadowOnly"), "shadow_only");
+		}
+		buildEffect(l, n);
 	} else if (n.kind == M3D_NODE_LAYER) {
 		QFormLayout *f = group(l, "Studio.Layer");
 		FormBuilder fb{this, ed_, f, false, n.id};
@@ -882,6 +885,76 @@ void PropertiesPanel::buildData(QVBoxLayout *l, const NodeInfo &n)
 		lab->setWordWrap(true);
 		l->addWidget(lab);
 	}
+}
+
+/* fog / smoke / fire volume or particle emitter on a mesh: its box (gizmo scale) is the effect's extent */
+const std::vector<std::pair<const char *, const char *>> &FxPresetOptions()
+{
+	static const std::vector<std::pair<const char *, const char *>> o = {
+		{"none", "Studio.FxNone"},       {"fog", "Studio.FxFog"},           {"mist", "Studio.FxMist"},
+		{"smoke", "Studio.FxSmoke"},     {"steam", "Studio.FxSteam"},       {"fire", "Studio.FxFire"},
+		{"torch", "Studio.FxTorch"},     {"sparks", "Studio.FxSparks"},     {"embers", "Studio.FxEmbers"},
+		{"snow", "Studio.FxSnow"},       {"rain", "Studio.FxRain"},         {"dust", "Studio.FxDust"},
+		{"fireflies", "Studio.FxFireflies"}, {"confetti", "Studio.FxConfetti"}, {"bubbles", "Studio.FxBubbles"}};
+	return o;
+}
+
+void PropertiesPanel::buildEffect(QVBoxLayout *l, const NodeInfo &n)
+{
+	QFormLayout *f = group(l, "Studio.Effect");
+	FormBuilder fb{this, ed_, f, false, n.id};
+	fb.choice(T("Studio.FxPreset"), "fx.preset", FxPresetOptions());
+	if (!n.fx) {
+		auto *lab = new QLabel(T("Studio.FxHint"));
+		lab->setWordWrap(true);
+		f->addRow(lab);
+		return;
+	}
+	bool parts = n.fx == M3D_FX_PARTICLES, fire = n.fx == M3D_FX_FIRE;
+	fb.color(T(parts ? "Studio.FxColorStart" : (fire ? "Studio.FxFlame" : "Studio.Color")), "fx.color", false);
+	if (parts || fire)
+		fb.color(T(parts ? "Studio.FxColorEnd" : "Studio.FxCore"), "fx.color2", false);
+	if (parts) {
+		fb.num(T("Studio.Opacity"), "fx.density", 0, 1, 0.05, 2);
+		fb.integer(T("Studio.FxCount"), "fx.count", 1, 20000);
+		fb.num(T("Studio.FxLifetime"), "fx.lifetime", 0.05, 120, 0.1, 2, " s");
+		fb.num(T("Studio.FxSize"), "fx.size", 0.001, 10, 0.005, 3, " m");
+		fb.num(T("Studio.FxSizeEnd"), "fx.size_end", 0, 10, 0.1, 2);
+		fb.num(T("Studio.FxSpeed"), "fx.speed", -100, 100, 0.1, 2, " m/s");
+		fb.num(T("Studio.FxSpeedRandom"), "fx.detail", 0, 1, 0.05, 2);
+		fb.num(T("Studio.FxSpread"), "fx.spread", 0, 180, 5, 1, "\u00B0");
+		fb.num(T("Studio.FxGravity"), "fx.gravity", -100, 100, 0.5, 2, " m/s\u00B2");
+		fb.num(T("Studio.FxTurbulence"), "fx.noise_scale", 0, 20, 0.05, 2);
+		fb.num(T("Studio.FxStretch"), "fx.stretch", 0, 1, 0.01, 3);
+		fb.choice(T("Studio.FxEmit"), "fx.emit",
+			  {{"volume", "Studio.FxEmitVolume"},
+			   {"bottom", "Studio.FxEmitBottom"},
+			   {"top", "Studio.FxEmitTop"},
+			   {"center", "Studio.FxEmitCenter"}});
+		fb.choice(T("Studio.FxShape"), "fx.shape",
+			  {{"soft", "Studio.FxShapeSoft"},
+			   {"disc", "Studio.FxShapeDisc"},
+			   {"ring", "Studio.FxShapeRing"},
+			   {"square", "Studio.FxShapeSquare"},
+			   {"star", "Studio.FxShapeStar"}});
+		fb.num(T("Studio.FxColorRandom"), "fx.color_random", 0, 1, 0.05, 2);
+		fb.check(T("Studio.FxAdditive"), "fx.additive");
+		fb.num(T("Studio.FxGlow"), "fx.intensity", 0, 50, 0.1, 2);
+		fb.check(T("Studio.FxContain"), "fx.contain");
+	} else {
+		fb.num(T("Studio.FxDensity"), "fx.density", 0, 100, 0.1, 2);
+		fb.num(T(fire ? "Studio.FxBrightness" : "Studio.FxLightBoost"), "fx.intensity", 0, 50, 0.1, 2);
+		fb.num(T("Studio.FxSpeed"), "fx.speed", 0, 20, 0.05, 2);
+		fb.num(T("Studio.FxSwirlSize"), "fx.noise_scale", 0.01, 100, 0.05, 2, " m");
+		fb.num(T("Studio.FxDetail"), "fx.detail", 0, 1, 0.05, 2);
+		fb.num(T("Studio.FxSoftness"), "fx.softness", 0, 0.5, 0.02, 2);
+		if (!fire)
+			fb.check(T("Studio.FxLit"), "fx.lit");
+	}
+	fb.integer(T("Studio.FxSeed"), "fx.seed", 0, 99999);
+	auto *lab = new QLabel(T("Studio.FxBoxHint"));
+	lab->setWordWrap(true);
+	f->addRow(lab);
 }
 
 void PropertiesPanel::buildMaterial(QVBoxLayout *l, const NodeInfo &n)

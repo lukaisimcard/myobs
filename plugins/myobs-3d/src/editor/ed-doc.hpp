@@ -53,6 +53,7 @@ struct NodeInfo {
 	std::string name;
 	int kind = M3D_NODE_EMPTY;
 	int sub = 0; /* primitive or light type */
+	int fx = 0;  /* mesh effect type (m3d_fx_type), 0 = solid */
 	bool visible = true;
 	bool locked = false;
 	Xf local;

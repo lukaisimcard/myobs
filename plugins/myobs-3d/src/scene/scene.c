@@ -313,6 +313,7 @@ static void kind_defaults(struct m3d_node *n)
 		n->mesh.cast_shadows = true;
 		n->mesh.receive_shadows = true;
 		n->mesh.shadow_strength = 1.0f;
+		m3d_fxdata_default(&n->mesh.fx);
 		break;
 	case M3D_NODE_LAYER:
 		n->layer.width = 1.6f;

@@ -78,6 +78,68 @@ struct m3d_material {
 	bool unlit; /* no lighting, base color * texture only */
 };
 
+/* ---- effects (fx): a mesh with an effect is not drawn as a surface. Its unit bounding box (-0.5..0.5,
+ * scaled / rotated by the node transform, so the gizmo resizes it) becomes a volume of fog / smoke / fire,
+ * or a particle emitter. Spheres and cylinders give round volumes. Plain data (copied by value). ---- */
+enum m3d_fx_type { M3D_FX_NONE = 0, M3D_FX_FOG, M3D_FX_SMOKE, M3D_FX_FIRE, M3D_FX_PARTICLES, M3D_FX_TYPE_COUNT };
+
+/* presets: one click looks (also select the type). Applying one sets every fx value. */
+enum m3d_fx_preset {
+	M3D_FXP_NONE = 0,
+	M3D_FXP_FOG,
+	M3D_FXP_MIST,      /* thin ground mist */
+	M3D_FXP_SMOKE,
+	M3D_FXP_STEAM,
+	M3D_FXP_FIRE,
+	M3D_FXP_TORCH,     /* small blue-cored flame */
+	M3D_FXP_SPARKS,
+	M3D_FXP_EMBERS,
+	M3D_FXP_SNOW,
+	M3D_FXP_RAIN,
+	M3D_FXP_DUST,
+	M3D_FXP_FIREFLIES,
+	M3D_FXP_CONFETTI,
+	M3D_FXP_BUBBLES,
+	M3D_FXP_COUNT
+};
+
+enum m3d_fx_shape { M3D_FX_SHAPE_SOFT = 0, M3D_FX_SHAPE_DISC = 1, M3D_FX_SHAPE_RING = 2, M3D_FX_SHAPE_SQUARE = 3, M3D_FX_SHAPE_STAR = 4 };
+
+enum m3d_fx_emit { M3D_FX_EMIT_VOLUME = 0, M3D_FX_EMIT_BOTTOM = 1, M3D_FX_EMIT_TOP = 2, M3D_FX_EMIT_CENTER = 3 };
+
+struct m3d_fxdata {
+	int type;            /* enum m3d_fx_type */
+	int preset;          /* enum m3d_fx_preset, the last applied one (UI) */
+	struct vec3 color;   /* fog/smoke color, fire: outer flame, particles: start color */
+	struct vec3 color2;  /* fire: hot core, particles: end color (fog/smoke: unused) */
+	float density;       /* volumes: thickness per meter; particles: opacity 0..1 */
+	float intensity;     /* fire / particle glow brightness, fog/smoke: how much the lights brighten it */
+	float speed;         /* volumes: flow speed; particles: start speed m/s */
+	float noise_scale;   /* volumes: size of the swirls in meters; particles: turbulence strength */
+	float detail;        /* volumes: 0 = smooth even fog .. 1 = clumpy; particles: speed randomness 0..1 */
+	float softness;      /* volumes: edge fade as a fraction of the box 0..0.5 */
+	bool lit;            /* volumes: lit by scene lights (fog / smoke) */
+	/* particles */
+	int count;           /* alive at once, 1..20000 */
+	float lifetime;      /* seconds */
+	float size;          /* meters at birth */
+	float size_end;      /* size multiplier at death */
+	float spread;        /* degrees, cone around local +Y (180 = all directions) */
+	float gravity;       /* m/s^2 along world -Y (negative floats up) */
+	float stretch;       /* motion streaks (0 = round sprites) */
+	bool additive;       /* glow (adds light) instead of alpha blending */
+	int emit_from;           /* enum m3d_fx_emit */
+	int shape;           /* enum m3d_fx_shape */
+	bool contain;        /* particles wrap around inside the box (weather that fills it) */
+	float color_random;  /* 0..1 random hue per particle (confetti) */
+	int seed;
+};
+
+void m3d_fxdata_default(struct m3d_fxdata *f);
+void m3d_fxdata_apply_preset(struct m3d_fxdata *f, int preset);
+const char *m3d_fx_type_name(int type);
+const char *m3d_fx_preset_name(int preset);
+
 /* asset material slot: library entry (0 = the asset's own material) + runtime resolved pointer */
 struct m3d_mat_slot {
 	uint32_t id;
@@ -104,6 +166,7 @@ struct m3d_mesh_data {
 	float shadow_strength;  /* 0..1 darkness of the shadow this object casts, default 1 */
 	bool shadow_only;       /* casts shadows but is not drawn (output; the editor still shows it) */
 	DARRAY(struct m3d_modifier) modifiers; /* modifier stack, applied in order (modifiers.h) */
+	struct m3d_fxdata fx;   /* fx.type != NONE: drawn as an effect instead of a surface */
 };
 
 struct m3d_layer_data {

@@ -32,6 +32,7 @@ static void fill(NodeInfo &ni, const m3d_node *n, int depth)
 	ni.name = n->name ? n->name : "";
 	ni.kind = n->kind;
 	ni.sub = n->kind == M3D_NODE_MESH ? n->mesh.primitive : (n->kind == M3D_NODE_LIGHT ? n->light.type : 0);
+	ni.fx = n->kind == M3D_NODE_MESH ? n->mesh.fx.type : 0;
 	ni.visible = n->visible;
 	ni.locked = n->locked;
 	ni.local.pos = toV3(n->local.pos);

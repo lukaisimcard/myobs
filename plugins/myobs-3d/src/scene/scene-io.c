@@ -12,6 +12,12 @@
  *           double_sided, unlit (mesh "material" is the resolved one: library entry or inline)
  *           material_id (library entry, 0 = inline), material_slots [ids] (assets, per asset material),
  *           material_name (get only), modifiers [ {type, enabled, show_viewport, ...} ] (modifiers.c)
+ *           fx { preset ("none"|"fog"|"mist"|"smoke"|"steam"|"fire"|"torch"|"sparks"|"embers"|"snow"|"rain"|
+ *                "dust"|"fireflies"|"confetti"|"bubbles": a changed preset resets the values first),
+ *                type ("none"|"fog"|"smoke"|"fire"|"particles"), color, color2, density, intensity, speed,
+ *                noise_scale, detail, softness, lit, count, lifetime, size, size_end, spread, gravity, stretch,
+ *                additive, emit ("volume"|"bottom"|"top"|"center"), shape ("soft"|"disc"|"ring"|"square"|"star"),
+ *                contain, color_random, seed }
  *   layer:  source, width, alpha, two_sided, billboard, curve, lit, opacity, cast_shadows, shadow_cutoff,
  *           receive_shadows, shadow_strength, shadow_only
  *   light:  light_type ("directional"|"point"|"spot"), color {x,y,z}, intensity, range, inner_cone,
@@ -51,6 +57,11 @@ static const char *fog_names[] = {"off", "linear", "exp", "exp2"};
 static const char *aa_names[] = {"none", "fxaa", "ssaa2"};
 static const char *kind_names[] = {"empty", "mesh", "layer", "light", "camera"};
 static const char *prim_names[] = {"asset", "cube", "sphere", "plane", "cylinder", "cone", "torus"};
+static const char *fx_type_names[] = {"none", "fog", "smoke", "fire", "particles"};
+static const char *fx_preset_names[] = {"none",     "fog",  "mist", "smoke",     "steam",    "fire",    "torch", "sparks",
+					"embers",   "snow", "rain", "dust",      "fireflies", "confetti", "bubbles"};
+static const char *fx_emit_names[] = {"volume", "bottom", "top", "center"};
+static const char *fx_shape_names[] = {"soft", "disc", "ring", "square", "star"};
 
 #define HAS(d, k) obs_data_has_user_value(d, k)
 #define GETB(d, k, f) \
@@ -114,6 +125,92 @@ static void material_load(struct m3d_material *m, obs_data_t *d)
 	GETB(d, "unlit", m->unlit);
 }
 
+#define ENUM_NAME(names, v) names[((v) >= 0 && (size_t)(v) < sizeof(names) / sizeof(names[0])) ? (v) : 0]
+
+static obs_data_t *fx_save(const struct m3d_fxdata *f)
+{
+	obs_data_t *d = obs_data_create();
+	obs_data_set_string(d, "preset", ENUM_NAME(fx_preset_names, f->preset));
+	obs_data_set_string(d, "type", ENUM_NAME(fx_type_names, f->type));
+	obs_data_set_vec3(d, "color", &f->color);
+	obs_data_set_vec3(d, "color2", &f->color2);
+	obs_data_set_double(d, "density", f->density);
+	obs_data_set_double(d, "intensity", f->intensity);
+	obs_data_set_double(d, "speed", f->speed);
+	obs_data_set_double(d, "noise_scale", f->noise_scale);
+	obs_data_set_double(d, "detail", f->detail);
+	obs_data_set_double(d, "softness", f->softness);
+	obs_data_set_bool(d, "lit", f->lit);
+	obs_data_set_int(d, "count", f->count);
+	obs_data_set_double(d, "lifetime", f->lifetime);
+	obs_data_set_double(d, "size", f->size);
+	obs_data_set_double(d, "size_end", f->size_end);
+	obs_data_set_double(d, "spread", f->spread);
+	obs_data_set_double(d, "gravity", f->gravity);
+	obs_data_set_double(d, "stretch", f->stretch);
+	obs_data_set_bool(d, "additive", f->additive);
+	obs_data_set_string(d, "emit", ENUM_NAME(fx_emit_names, f->emit_from));
+	obs_data_set_string(d, "shape", ENUM_NAME(fx_shape_names, f->shape));
+	obs_data_set_bool(d, "contain", f->contain);
+	obs_data_set_double(d, "color_random", f->color_random);
+	obs_data_set_int(d, "seed", f->seed);
+	return d;
+}
+
+/* "preset" (when it differs from the current one) resets every value to the preset first, then the other keys
+ * present are applied; "type" alone switching from none picks that type's first preset */
+static void fx_load(struct m3d_fxdata *f, obs_data_t *d)
+{
+	if (HAS(d, "preset")) {
+		int p = str_index(obs_data_get_string(d, "preset"), fx_preset_names,
+				  (int)(sizeof(fx_preset_names) / sizeof(fx_preset_names[0])), f->preset);
+		if (p != f->preset)
+			m3d_fxdata_apply_preset(f, p);
+	} else if (HAS(d, "type")) {
+		int t = str_index(obs_data_get_string(d, "type"), fx_type_names,
+				  (int)(sizeof(fx_type_names) / sizeof(fx_type_names[0])), f->type);
+		if (t != f->type) {
+			static const int first[M3D_FX_TYPE_COUNT] = {M3D_FXP_NONE, M3D_FXP_FOG, M3D_FXP_SMOKE, M3D_FXP_FIRE,
+								     M3D_FXP_SPARKS};
+			m3d_fxdata_apply_preset(f, first[t]);
+		}
+	}
+	GETE(d, "type", f->type, fx_type_names);
+	GETV3(d, "color", f->color);
+	GETV3(d, "color2", f->color2);
+	GETF(d, "density", f->density);
+	GETF(d, "intensity", f->intensity);
+	GETF(d, "speed", f->speed);
+	GETF(d, "noise_scale", f->noise_scale);
+	GETF(d, "detail", f->detail);
+	GETF(d, "softness", f->softness);
+	GETB(d, "lit", f->lit);
+	GETI(d, "count", f->count);
+	GETF(d, "lifetime", f->lifetime);
+	GETF(d, "size", f->size);
+	GETF(d, "size_end", f->size_end);
+	GETF(d, "spread", f->spread);
+	GETF(d, "gravity", f->gravity);
+	GETF(d, "stretch", f->stretch);
+	GETB(d, "additive", f->additive);
+	GETE(d, "emit", f->emit_from, fx_emit_names);
+	GETE(d, "shape", f->shape, fx_shape_names);
+	GETB(d, "contain", f->contain);
+	GETF(d, "color_random", f->color_random);
+	GETI(d, "seed", f->seed);
+	f->count = f->count < 1 ? 1 : (f->count > 20000 ? 20000 : f->count);
+	f->lifetime = m3d_clampf(f->lifetime, 0.05f, 120.0f);
+	f->softness = m3d_clampf(f->softness, 0.0f, 0.5f);
+	f->detail = m3d_clampf(f->detail, 0.0f, 1.0f);
+	f->density = fmaxf(f->density, 0.0f);
+	f->size = fmaxf(f->size, 0.0005f);
+	f->size_end = fmaxf(f->size_end, 0.0f);
+	f->noise_scale = fmaxf(f->noise_scale, 0.0f);
+	f->spread = m3d_clampf(f->spread, 0.0f, 180.0f);
+	f->stretch = fmaxf(f->stretch, 0.0f);
+	f->color_random = m3d_clampf(f->color_random, 0.0f, 1.0f);
+}
+
 static obs_data_t *node_save(m3d_scene *s, const struct m3d_node *n)
 {
 	obs_data_t *d = obs_data_create();
@@ -140,6 +237,9 @@ static obs_data_t *node_save(m3d_scene *s, const struct m3d_node *n)
 		obs_data_t *md = material_save(m3d_node_material(s, n));
 		obs_data_set_obj(d, "material", md);
 		obs_data_release(md);
+		obs_data_t *fd = fx_save(&m->fx);
+		obs_data_set_obj(d, "fx", fd);
+		obs_data_release(fd);
 		m3d_mesh_materials_save(s, n, d);
 		obs_data_array_t *mods = m3d_mesh_modifiers_save(&n->mesh);
 		obs_data_set_array(d, "modifiers", mods);
@@ -224,6 +324,11 @@ static void node_load(struct m3d_node *n, obs_data_t *d)
 		if (md) {
 			material_load(&m->material, md);
 			obs_data_release(md);
+		}
+		obs_data_t *fd = obs_data_get_obj(d, "fx");
+		if (fd) {
+			fx_load(&m->fx, fd);
+			obs_data_release(fd);
 		}
 		m3d_mesh_materials_load(n, d);
 		if (HAS(d, "modifiers")) {

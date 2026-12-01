@@ -69,6 +69,18 @@ gs_effect_t *m3d_render_effect(void)
 		P(bg_bottom);
 		P(texel);
 		P(line_color);
+		P(depth_tex);
+		P(noise_tex);
+		P(fx_inv);
+		P(fx_fwd);
+		P(fx_cr);
+		P(fx_cu);
+		P(fx_p0);
+		P(fx_p1);
+		P(fx_p2);
+		P(fx_p3);
+		P(fx_c0);
+		P(fx_c1);
 #undef P
 	}
 	return g_effect;
@@ -442,6 +454,8 @@ struct m3d_renderer {
 	uint32_t shadow_size[MAX_SHADOWS];
 	DARRAY(struct draw_item) items;
 	DARRAY(struct draw_item *) order;
+	DARRAY(struct m3d_fx_item) fxitems; /* effect volumes / particle emitters this frame */
+	gs_texrender_t *depth_tr;           /* view depth of the opaque scene (only with effects) */
 	struct light_item lights[MAX_LIGHTS];
 	int num_lights;
 	struct m3d_environment env; /* copy (bg_source pointer not owned) */
@@ -470,6 +484,8 @@ void m3d_renderer_destroy(m3d_renderer *r)
 		return;
 	gs_texrender_destroy(r->scene_tr);
 	gs_texrender_destroy(r->post_tr);
+	gs_texrender_destroy(r->depth_tr);
+	da_free(r->fxitems);
 	for (int i = 0; i < MAX_SHADOWS; i++)
 		gs_texrender_destroy(r->shadow_tr[i]);
 	for (int i = 0; i < 3; i++) {
@@ -581,8 +597,23 @@ static float view_depth(const struct m3d_view *v, const struct matrix4 *w)
 	return vec3_len(&d);
 }
 
+static void add_fx_item(m3d_renderer *r, struct m3d_node *n, const struct m3d_view *v)
+{
+	struct m3d_fx_item *it = da_push_back_new(r->fxitems);
+	it->world = n->world;
+	it->fx = n->mesh.fx;
+	it->prim = n->mesh.primitive;
+	it->depth = view_depth(v, &n->world);
+	it->id = n->id;
+	r->dynamic = true; /* animated */
+}
+
 static void add_mesh_items(m3d_renderer *r, struct m3d_node *n, const struct m3d_view *v)
 {
+	if (n->mesh.fx.type != M3D_FX_NONE) {
+		add_fx_item(r, n, v);
+		return;
+	}
 	m3d_asset *a = m3d_node_asset(n, true);
 	if (!a) {
 		r->dynamic = true; /* still loading: it will appear without a revision bump */
@@ -989,6 +1020,48 @@ static void render_shadow_maps(m3d_renderer *r, struct m3d_fx *fx)
 	}
 }
 
+/* camera view depth (along the view direction) of the opaque scene into an R32F target, for the effects */
+static gs_texture_t *render_depth(m3d_renderer *r, struct m3d_fx *fx, const struct m3d_view *v, uint32_t w,
+				  uint32_t h, bool hide_shadow_only)
+{
+	if (!r->depth_tr)
+		r->depth_tr = gs_texrender_create(GS_R32F, GS_Z32F);
+	gs_texrender_reset(r->depth_tr);
+	if (!gs_texrender_begin(r->depth_tr, w, h))
+		return NULL;
+	struct vec4 far;
+	vec4_set(&far, 1e9f, 0, 0, 1);
+	gs_clear(GS_CLEAR_COLOR | GS_CLEAR_DEPTH, &far, 1.0f, 0);
+	gs_enable_depth_test(true);
+	gs_depth_function(GS_LESS);
+	gs_enable_blending(false);
+	gs_technique_t *tech = gs_effect_get_technique(fx->e, "Depth");
+	struct vec4 fwd;
+	vec4_set(&fwd, -v->inv_view.z.x, -v->inv_view.z.y, -v->inv_view.z.z, v->ortho ? 1.0f : 0.0f);
+	gs_effect_set_vec4(fx->fx_fwd, &fwd);
+	gs_effect_set_vec3(fx->cam_pos, &v->eye);
+	m3d_set_mat(fx->vp, &v->view_proj);
+	for (size_t i = 0; tech && i < r->items.num; i++) {
+		struct draw_item *it = &r->items.array[i];
+		if (it->m.blend || (hide_shadow_only && it->m.shadow_only))
+			continue;
+		gs_set_cull_mode(it->m.double_sided ? GS_NEITHER : M3D_CULL_BACKFACES);
+		m3d_set_mat(fx->world, &it->world);
+		m3d_set_mat(fx->nrm, &it->world);
+		gs_technique_begin(tech);
+		gs_technique_begin_pass(tech, 0);
+		draw_item(it);
+		gs_technique_end_pass(tech);
+		gs_technique_end(tech);
+		r->stats.draw_calls++;
+	}
+	gs_set_cull_mode(GS_NEITHER);
+	gs_enable_blending(true);
+	gs_enable_depth_test(false);
+	gs_texrender_end(r->depth_tr);
+	return gs_texrender_get_texture(r->depth_tr);
+}
+
 static void fs_pass(struct m3d_fx *fx, const char *tech_name, uint32_t w, uint32_t h)
 {
 	gs_technique_t *tech = gs_effect_get_technique(fx->e, tech_name);
@@ -1065,6 +1138,7 @@ gs_texture_t *m3d_renderer_render(m3d_renderer *r, m3d_scene *s, const struct m3
 	r->mod_viewport = (opts->flags & M3D_RENDER_SELECTION) != 0;
 	r->items.num = 0;
 	r->order.num = 0;
+	r->fxitems.num = 0;
 
 	/* ---- build the draw list (scene locked) ---- */
 	m3d_scene_lock(s);
@@ -1116,6 +1190,8 @@ gs_texture_t *m3d_renderer_render(m3d_renderer *r, m3d_scene *s, const struct m3
 	uint32_t sw = ssaa ? w * 2 : w, sh = ssaa ? h * 2 : h;
 	if (sw > 8192 || sh > 8192)
 		sw = w, sh = h, ssaa = false;
+	bool hide_shadow_only = !(opts->flags & M3D_RENDER_ICONS);
+	gs_texture_t *scene_depth = r->fxitems.num ? render_depth(r, fx, v, sw, sh, hide_shadow_only) : NULL;
 	if (!r->scene_tr)
 		r->scene_tr = gs_texrender_create(GS_RGBA, GS_Z24_S8);
 	gs_texrender_reset(r->scene_tr);
@@ -1134,7 +1210,6 @@ gs_texture_t *m3d_renderer_render(m3d_renderer *r, m3d_scene *s, const struct m3
 
 		/* split: opaque (and masked) first, then blended back to front. Shadow-only objects are drawn only in
 		 * the editor (so they stay selectable), never in the output. */
-		bool hide_shadow_only = !(opts->flags & M3D_RENDER_ICONS);
 		for (size_t i = 0; i < r->items.num; i++)
 			if (!r->items.array[i].m.blend && !(hide_shadow_only && r->items.array[i].m.shadow_only)) {
 				struct draw_item *p = &r->items.array[i];
@@ -1174,6 +1249,16 @@ gs_texture_t *m3d_renderer_render(m3d_renderer *r, m3d_scene *s, const struct m3
 		}
 		gs_enable_blending(true);
 		gs_set_cull_mode(GS_NEITHER);
+
+		/* effects: volumes and particles over everything, tested against the scene depth */
+		if (r->fxitems.num) {
+			set_frame_params(r, fx, v);
+			m3d_fxr_render(fx, r->fxitems.array, r->fxitems.num, v, scene_depth, m3d_modifiers_time(),
+				       &r->stats.draw_calls);
+			gs_enable_depth_test(true);
+			gs_depth_function(GS_LESS);
+			gs_blend_function_separate(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA, GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+		}
 
 		if (opts->flags & (M3D_RENDER_GRID | M3D_RENDER_ICONS | M3D_RENDER_SELECTION)) {
 			struct m3d_overlay_ctx oc = {s, v, sw, sh, opts->flags, opts->selected, opts->num_selected};
@@ -1261,6 +1346,7 @@ void m3d_render_module_free(void)
 	g_quad_vb = NULL;
 	g_quad_ib = NULL;
 	m3d_overlays_free();
+	m3d_fxr_free();
 	gs_effect_destroy(g_effect);
 	g_effect = NULL;
 	obs_leave_graphics();

@@ -128,6 +128,11 @@ static bool pick_ray_view(m3d_scene *s, const struct vec3 *o, const struct vec3 
 	m3d_id best_id = 0;
 	struct vec3 best_n;
 	vec3_set(&best_n, 0, 1, 0);
+	float fx_best = 1e30f;
+	m3d_id fx_id = 0;
+	struct vec3 fx_n = best_n;
+	struct matrix4 fx_world;
+	matrix4_identity(&fx_world);
 	for (size_t i = 0; i < s->nodes.num; i++) {
 		struct m3d_node *n = s->nodes.array[i];
 		if (n->locked && !(flags & M3D_PICK_LOCKED))
@@ -181,13 +186,40 @@ static bool pick_ray_view(m3d_scene *s, const struct vec3 *o, const struct vec3 
 			}
 			break;
 		}
-		if (t >= 0.0f && t < best) {
+		if (t >= 0.0f && n->kind == M3D_NODE_MESH && n->mesh.fx.type != M3D_FX_NONE) {
+			/* see-through effects (fog, fire, particles) only win when nothing solid is under the cursor */
+			if (t < fx_best) {
+				fx_best = t;
+				fx_id = n->id;
+				fx_n = nn;
+				fx_world = n->world;
+			}
+		} else if (t >= 0.0f && t < best) {
 			best = t;
 			best_id = n->id;
 			best_n = nn;
 		}
 	}
 	m3d_scene_unlock(s);
+	/* the nearest effect wins over a solid hit behind it, unless that solid sits inside the effect
+	 * (an object in fog stays clickable, the floor under a fire does not steal the click) */
+	bool fx_wins = fx_id && !best_id;
+	if (fx_id && best_id && fx_best < best) {
+		struct matrix4 inv;
+		fx_wins = true;
+		if (matrix4_inv(&inv, &fx_world)) {
+			struct vec3 hit, step, l;
+			vec3_mulf(&step, &d, best);
+			vec3_add(&hit, o, &step);
+			m3d_xform_point(&l, &hit, &inv);
+			fx_wins = !(fabsf(l.x) < 0.45f && fabsf(l.y) < 0.45f && fabsf(l.z) < 0.45f);
+		}
+	}
+	if (fx_wins) {
+		best = fx_best;
+		best_id = fx_id;
+		best_n = fx_n;
+	}
 	if (!best_id)
 		return false;
 	if (res) {

@@ -19,6 +19,7 @@ target_sources(
     src/scene/scene.c
     src/scene/scene-io.c
     src/scene/scene-materials.c
+    src/scene/fx.c
     src/scene/modifiers.h
     src/scene/modifiers.c
     src/scene/view.c
@@ -30,6 +31,7 @@ target_sources(
     src/render/renderer.h
     src/render/renderer.c
     src/render/overlays.c
+    src/render/fx-render.c
     src/render/pick.c
     src/source/scene-source.c
 )

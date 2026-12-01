@@ -491,6 +491,389 @@ float4 PSGrid(LineOut i) : TARGET
 	return float4(col * a, a);
 }
 
+// ---- effects (fog / smoke / fire volumes, particles) ----
+// Scene depth: the Depth technique writes the camera view depth (along fx_fwd) of opaque surfaces into an
+// R32F target. Volumes and particles are drawn without the Z buffer and test against it themselves (soft).
+uniform texture2d depth_tex;
+uniform texture2d noise_tex;  // 256x256 value noise: r at (x, y), g = r at (x - 37, y - 17) (z slices)
+uniform float4x4 fx_inv;      // inverse world of the effect box
+uniform float4 fx_fwd;        // camera forward xyz, w = 1 ortho
+uniform float4 fx_cr;         // camera right (particles)
+uniform float4 fx_cu;         // camera up
+uniform float4 fx_p0;
+uniform float4 fx_p1;
+uniform float4 fx_p2;
+uniform float4 fx_p3;
+uniform float4 fx_c0;
+uniform float4 fx_c1;
+
+sampler_state noise_wrap {
+	Filter = Linear;
+	AddressU = Wrap;
+	AddressV = Wrap;
+};
+
+float4 PSDepth(VertOut i) : TARGET
+{
+	return float4(dot(i.wpos - cam_pos, fx_fwd.xyz), 0.0, 0.0, 1.0);
+}
+
+float2 screen_uv(float4 c)
+{
+	float2 n = c.xy / c.w;
+	return float2(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5);
+}
+
+float vnoise(float3 x)
+{
+	float3 p = floor(x);
+	float3 f = frac(x);
+	f = f * f * (3.0 - 2.0 * f);
+	float2 uv = (p.xy + float2(37.0, 17.0) * p.z) + f.xy;
+	float2 rg = noise_tex.SampleLevel(noise_wrap, (uv + 0.5) / 256.0, 0.0).yx;
+	return lerp(rg.x, rg.y, f.z);
+}
+
+float fbm3(float3 p)
+{
+	float v = vnoise(p) * 0.5;
+	v += vnoise(p * 2.03 + 17.1) * 0.25;
+	v += vnoise(p * 4.07 + 41.7) * 0.125;
+	return v / 0.875;
+}
+
+float hash12(float2 p)
+{
+	float3 p3 = frac(float3(p.x, p.y, p.x) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return frac((p3.x + p3.y) * p3.z);
+}
+
+float3 hash31(float p)
+{
+	float3 p3 = frac(float3(p, p, p) * float3(0.1031, 0.1030, 0.0973));
+	p3 += dot(p3, p3.yzx + 33.33);
+	return frac((p3.xxy + p3.yzz) * p3.zyx);
+}
+
+// distance (local units, 0..0.5) from the inside of the box / sphere / cylinder to its surface
+float vol_inside(float3 pl)
+{
+	float3 a = abs(pl);
+	if (fx_p2.x > 1.5)
+		return min(0.5 - length(pl.xz), 0.5 - a.y);
+	if (fx_p2.x > 0.5)
+		return 0.5 - length(pl);
+	return 0.5 - max(max(a.x, a.y), a.z);
+}
+
+// fog / smoke: x = extinction per meter, fire: y = temperature 0..1
+float2 vol_sample(float3 pl, float3 pw)
+{
+	float type = fx_p0.x;
+	float inside = vol_inside(pl);
+	if (inside <= 0.0)
+		return float2(0.0, 0.0);
+	float fade = smoothstep(0.0, max(fx_p1.z, 0.001), inside);
+	float t = fx_p0.w * fx_p1.x;
+	float ns = 1.0 / max(fx_p0.z, 0.01);
+	float h = saturate(pl.y + 0.5);
+	if (type < 1.5) {
+		// fog: slow sideways drift, detail 0 = even
+		float d = 1.0;
+		if (fx_p1.y > 0.001) {
+			float n = fbm3(pw * ns + float3(0.6, 0.08, 0.35) * t);
+			d = lerp(1.0, smoothstep(0.2, 0.8, n) * 1.7, fx_p1.y);
+		}
+		return float2(fx_p0.y * fade * d, 0.0);
+	}
+	if (type < 2.5) {
+		// smoke: rising plume that widens and thins out with height
+		float n = fbm3(pw * ns - float3(0.0, 1.0, 0.0) * t + float3(0.0, 0.0, 0.3 * t));
+		float2 c = pl.xz * 2.0 + (n - 0.5) * 0.5;
+		float w = lerp(0.35, 1.0, h);
+		float plume = 1.0 - smoothstep(w * 0.45, w, length(c));
+		plume *= 1.0 - smoothstep(0.6, 1.0, h);
+		float d = lerp(1.0, saturate((n - 0.3) * 2.5), fx_p1.y);
+		return float2(fx_p0.y * fade * plume * d, 0.0);
+	}
+	// fire: flame that narrows and flickers upward
+	float n = fbm3(pw * ns - float3(0.0, 1.6, 0.0) * t);
+	float n2 = vnoise(pw * ns * 2.3 - float3(0.0, 2.5, 0.0) * t);
+	float2 c = pl.xz * 2.0 + (float2(n, n2) - 0.5) * 0.7 * fx_p1.y * (0.3 + h);
+	float w = lerp(0.95, 0.05, pow(h, 0.8));
+	float flame = saturate(1.0 - length(c) / max(w, 0.02));
+	float heat = flame * (0.55 + 0.9 * n) * (1.0 - h * h) - h * 0.15;
+	heat *= fade;
+	return float2(0.0, saturate(heat * 1.4));
+}
+
+float3 vol_light(float3 pw)
+{
+	float3 L = ambient.rgb;
+	for (int i = 0; i < 8; i++) {
+		if ((float)i >= light_count)
+			break;
+		float4 lp = l_pos[i];
+		float4 lc = l_col[i];
+		float att = 1.0;
+		if (lp.w > 0.5) {
+			float3 dl = lp.xyz - pw;
+			float dist = length(dl);
+			float q = dist / max(lc.w, 0.001);
+			float w = saturate(1.0 - q * q * q * q);
+			att = w * w / (dist * dist + 1.0);
+			if (lp.w > 1.5) {
+				float cd = dot(-dl / max(dist, 0.0001), l_dir[i].xyz);
+				att *= smoothstep(l_par[i].y, l_par[i].x, cd);
+			}
+		} else {
+			att = 0.6;
+		}
+		L += lc.rgb * att;
+	}
+	return L;
+}
+
+float3 fire_ramp(float t)
+{
+	float3 outer = to_linear(fx_c0.rgb);
+	float3 core = to_linear(fx_c1.rgb);
+	if (t < 0.5)
+		return lerp(outer * 0.15, outer, t * 2.0);
+	return lerp(outer, core, (t - 0.5) * 2.0);
+}
+
+struct VolOut {
+	float4 pos : POSITION;
+	float3 wpos : TEXCOORD0;
+	float4 cpos : TEXCOORD1;
+};
+
+VolOut VSVolume(VertIn v)
+{
+	VolOut o;
+	float4 wp = mul(float4(v.pos.xyz, 1.0), m3d_world);
+	o.pos = mul(wp, m3d_vp);
+	o.wpos = wp.xyz;
+	o.cpos = o.pos;
+	return o;
+}
+
+// drawn on the back faces of the box: march from the camera (or box entry) to the box exit / scene depth
+float4 PSVolume(VolOut i) : TARGET
+{
+	float3 fwd = fx_fwd.xyz;
+	float3 ro, rd;
+	if (fx_fwd.w > 0.5) {
+		rd = fwd;
+		ro = i.wpos - fwd * dot(i.wpos - cam_pos, fwd);
+	} else {
+		ro = cam_pos;
+		rd = normalize(i.wpos - cam_pos);
+	}
+	float3 lo = mul(float4(ro, 1.0), fx_inv).xyz;
+	float3 ld = mul(float4(rd, 0.0), fx_inv).xyz;
+	float3 inv = 1.0 / (ld + 1e-7);
+	float3 ta = (-0.5 - lo) * inv, tb = (0.5 - lo) * inv;
+	float3 tmin = min(ta, tb), tmax = max(ta, tb);
+	float t0 = max(max(max(tmin.x, tmin.y), tmin.z), 0.0);
+	float t1 = min(min(tmax.x, tmax.y), tmax.z);
+	float2 suv = screen_uv(i.cpos);
+	float sd = depth_tex.SampleLevel(pt_clamp, suv, 0.0).r;
+	float tscene = sd / max(dot(rd, fwd), 1e-4);
+	t1 = min(t1, tscene);
+	if (t1 <= t0)
+		discard;
+	const int N = 48;
+	float dt = (t1 - t0) / (float)N;
+	float t = t0 + dt * hash12(i.pos.xy + frac(fx_p0.w * 7.13) * 61.0);
+	float T = 1.0;
+	float3 C = float3(0.0, 0.0, 0.0);
+	float3 E = float3(0.0, 0.0, 0.0);
+	bool fire = fx_p0.x > 2.5;
+	float3 albedo = to_linear(fx_c0.rgb);
+	for (int k = 0; k < N; k++) {
+		float3 pw = ro + rd * t;
+		float3 pl = lo + ld * t;
+		float2 s = vol_sample(pl, pw);
+		if (fire) {
+			if (s.y > 0.003) {
+				E += T * fire_ramp(s.y) * (s.y * s.y) * fx_p1.w * fx_p0.y * dt;
+				T *= exp(-s.y * fx_p0.y * 0.12 * dt);
+			}
+		} else if (s.x > 0.0005) {
+			float a = 1.0 - exp(-s.x * dt);
+			float3 lit = fx_p2.y > 0.5 ? vol_light(pw) * fx_p1.w : float3(1.0, 1.0, 1.0);
+			C += T * a * albedo * lit;
+			T *= 1.0 - a;
+		}
+		if (T < 0.01)
+			break;
+		t += dt;
+	}
+	float alpha = 1.0 - T;
+	float3 col = alpha > 1e-4 ? to_srgb(C / alpha) * alpha : float3(0.0, 0.0, 0.0);
+	col += to_srgb(E);
+	return float4(col, alpha);
+}
+
+// particles: a static buffer of quads (pos.xy corner -1..1, pos.z particle index), stateless motion from the time
+struct PartIn {
+	float4 pos : POSITION;
+};
+
+struct PartOut {
+	float4 pos : POSITION;
+	float2 uv : TEXCOORD0;
+	float4 col : TEXCOORD1;
+	float4 cpos : TEXCOORD2;
+	float2 vd : TEXCOORD3;
+};
+
+float3 hue_rgb(float h)
+{
+	float3 k = abs(frac(float3(h, h, h) + float3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+	return saturate(k - 1.0);
+}
+
+PartOut VSParticle(PartIn v)
+{
+	PartOut o;
+	float idx = v.pos.z;
+	float2 corner = v.pos.xy;
+	float life = max(fx_p0.y, 0.05);
+	float seed = fx_p0.w;
+	float phase = hash31(idx * 1.37 + seed * 7.7).x;
+	float tt = fx_p0.x / life + phase;
+	float cyc = fmod(floor(tt), 1024.0);
+	float age01 = frac(tt);
+	float age = age01 * life;
+	float key = idx * 3.17 + cyc * 41.3 + seed * 13.1;
+	float3 r = hash31(key);
+	float3 r2 = hash31(key + 71.9);
+	// spawn point in the unit box
+	float3 p0 = r - 0.5;
+	if (fx_p3.x > 2.5)
+		p0 = (r - 0.5) * 0.04;
+	else if (fx_p3.x > 1.5)
+		p0.y = 0.5;
+	else if (fx_p3.x > 0.5)
+		p0.y = -0.5;
+	// direction: cone of fx_p1.y radians around local +Y
+	float ct = lerp(1.0, cos(fx_p1.y), r2.x);
+	float st = sqrt(saturate(1.0 - ct * ct));
+	float ph = r2.y * 6.2831853;
+	float3 dl = float3(st * cos(ph), ct, st * sin(ph));
+	float3 dw = mul(float4(dl, 0.0), m3d_world).xyz;
+	dw /= max(length(dw), 1e-6);
+	float spd = fx_p1.x * (1.0 - fx_p2.w * r2.z);
+	float3 g = float3(0.0, -fx_p1.z, 0.0);
+	float turb = fx_p1.w;
+	float3 wob = turb * float3(sin(age * 1.3 + r.x * 6.28) + sin(age * 2.9 + r.z * 3.1) * 0.5,
+				   sin(age * 1.7 + r.y * 6.28) * 0.6,
+				   sin(age * 1.1 + r.z * 6.28) + sin(age * 2.3 + r.x * 4.7) * 0.5) * 0.35;
+	float3 disp = dw * spd * age + 0.5 * g * age * age + wob;
+	float3 pw;
+	if (fx_p3.z > 0.5) {
+		float3 pl = p0 + mul(float4(disp, 0.0), fx_inv).xyz;
+		pl = frac(pl + 0.5) - 0.5;
+		pw = mul(float4(pl, 1.0), m3d_world).xyz;
+	} else {
+		pw = mul(float4(p0, 1.0), m3d_world).xyz + disp;
+	}
+	float3 vel = dw * spd + g * age;
+	float size = fx_p2.x * lerp(1.0, fx_p2.y, age01);
+	// billboard (optionally stretched along the screen-space velocity)
+	float3 right = fx_cr.xyz;
+	float3 up = fx_cu.xyz;
+	float3 center = pw;
+	float hx = size * 0.5, hy = size * 0.5;
+	if (fx_p2.z > 0.0) {
+		float3 vdir = fx_fwd.w > 0.5 ? fx_fwd.xyz : normalize(pw - cam_pos);
+		float3 vs = vel - vdir * dot(vel, vdir);
+		float vl = length(vs);
+		if (vl > 1e-4) {
+			up = vs / vl;
+			right = normalize(cross(up, vdir));
+			hy = size * 0.5 + vl * fx_p2.z * 0.5;
+			center = pw - up * (vl * fx_p2.z * 0.5);
+		}
+	}
+	float3 wp = center + right * corner.x * hx + up * corner.y * hy;
+	o.pos = mul(float4(wp, 1.0), m3d_vp);
+	o.cpos = o.pos;
+	o.uv = corner;
+	float fade = smoothstep(0.0, 0.08, age01) * (1.0 - smoothstep(0.75, 1.0, age01));
+	float3 col = lerp(fx_c0.rgb, fx_c1.rgb, age01);
+	if (fx_p3.w > 0.0)
+		col = lerp(col, col * hue_rgb(r2.z * 0.7 + r.y * 0.3), fx_p3.w);
+	o.col = float4(col, fade * fx_c0.a);
+	o.vd = float2(dot(wp - cam_pos, fx_fwd.xyz), max(size, 0.02));
+	return o;
+}
+
+float4 PSParticle(PartOut i) : TARGET
+{
+	float2 uv = i.uv;
+	float r = length(uv);
+	float shape = fx_p3.y;
+	float a;
+	if (shape < 0.5) {
+		a = saturate(1.0 - r);
+		a = a * a * (1.0 + 2.0 * a);
+	} else if (shape < 1.5) {
+		a = 1.0 - smoothstep(0.75, 1.0, r);
+	} else if (shape < 2.5) {
+		a = (1.0 - smoothstep(0.85, 1.0, r)) * smoothstep(0.6, 0.78, r) + (1.0 - smoothstep(0.0, 0.85, r)) * 0.12;
+	} else if (shape < 3.5) {
+		a = 1.0 - smoothstep(0.8, 0.95, max(abs(uv.x), abs(uv.y)));
+	} else {
+		float core = saturate(1.0 - r * 2.0);
+		float rays = saturate(1.0 - abs(uv.x) * 8.0) * saturate(1.0 - abs(uv.y)) +
+			     saturate(1.0 - abs(uv.y) * 8.0) * saturate(1.0 - abs(uv.x));
+		a = saturate(core + rays * 0.8);
+	}
+	a *= i.col.a;
+	float sd = depth_tex.SampleLevel(pt_clamp, screen_uv(i.cpos), 0.0).r;
+	float gap = sd - i.vd.x;
+	if (gap <= 0.0)
+		discard;
+	a *= saturate(gap / i.vd.y);
+	if (a <= 0.002)
+		discard;
+	if (fx_p0.z > 0.5) // additive glow
+		return float4(i.col.rgb * fx_c1.a * a, 0.0);
+	return float4(i.col.rgb * a, a);
+}
+
+technique Depth
+{
+	pass
+	{
+		vertex_shader = VSMesh(v);
+		pixel_shader = PSDepth(i);
+	}
+}
+
+technique Volume
+{
+	pass
+	{
+		vertex_shader = VSVolume(v);
+		pixel_shader = PSVolume(i);
+	}
+}
+
+technique Particle
+{
+	pass
+	{
+		vertex_shader = VSParticle(v);
+		pixel_shader = PSParticle(i);
+	}
+}
+
 technique Lit
 {
 	pass
