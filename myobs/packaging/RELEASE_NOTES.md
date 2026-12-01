@@ -25,7 +25,7 @@ Each file has a `.sha256` checksum next to it.
 
 ## Notes
 
-- **Windows**: the installer is not code signed yet. If SmartScreen shows a warning, click "More info" then "Run anyway". The installed myobs uses the same settings folder as OBS Studio (`%APPDATA%\obs-studio`). Use the portable zip to keep them separate.
+- **Windows**: the installer is not code signed yet. If SmartScreen shows a warning, click "More info" then "Run anyway". The installed myobs keeps its own settings (`%APPDATA%\myobs`), separate from OBS Studio, and offers a one-time import of your OBS settings on first start. The installer lets you pick All effects (recommended), None or Custom, and Tools > myobs Effects & Plugins changes that later.
 - The installer lets you pick which myobs effects to enable (All, None or Custom). Change it later in Tools > myobs Effects & Plugins.
 - AI filters use the GPU through DirectML, with a CPU fallback.
 
