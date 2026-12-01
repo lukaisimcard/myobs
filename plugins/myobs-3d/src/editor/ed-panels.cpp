@@ -21,6 +21,8 @@
 #include <QDoubleSpinBox>
 #include <QSpinBox>
 #include <QPushButton>
+#include <QToolButton>
+#include <QTimer>
 #include <QColorDialog>
 #include <QFileDialog>
 #include <obs-module.h>
@@ -334,6 +336,20 @@ static QString colorStyle(const struct vec4 &c)
 		.arg(b(c.z));
 }
 
+/* fields with an animation track path in scene/anim.c (node_props / mat_props / env_props) */
+static bool animatablePath(const std::string &key, bool env)
+{
+	static const std::set<std::string> node = {"visible", "color", "intensity", "range", "inner_cone", "outer_cone",
+						   "fov", "ortho_size", "opacity", "width", "curve", "fx.density",
+						   "fx.intensity", "fx.speed", "fx.noise_scale", "fx.size", "fx.gravity",
+						   "fx.spread", "fx.color", "fx.color2", "material.base_color",
+						   "material.metallic", "material.roughness", "material.emissive",
+						   "material.emissive_strength"};
+	static const std::set<std::string> world = {"ambient",   "ambient_intensity", "fog_color", "fog_start",
+						    "fog_end",   "fog_density",       "bg_color",  "bg_color2"};
+	return env ? world.count(key) != 0 : node.count(key) != 0;
+}
+
 struct FormBuilder {
 	PropertiesPanel *p;
 	Editor *ed;
@@ -352,6 +368,19 @@ struct FormBuilder {
 		ed->commit("Edit " + key, (env ? "env:" : "node:" + std::to_string(id) + ":") + key);
 	}
 	void addField(std::function<void(obs_data_t *)> load) { p->fields_.push_back({env, std::move(load)}); }
+	/* wraps an animatable field with a keyframe diamond; comps: 0 scalar, 3 rgb, 4 rgba */
+	QWidget *keyed(QWidget *w, const std::string &key, int comps = 0) const
+	{
+		if (!animatablePath(key, env))
+			return w;
+		std::vector<std::string> paths;
+		if (comps)
+			for (int i = 0; i < comps; i++)
+				paths.push_back(key + "." + "rgba"[i]);
+		else
+			paths.push_back(key);
+		return p->keyRow(w, id, paths, 0, env);
+	}
 
 	QDoubleSpinBox *num(const char *label, const std::string &key, double mn, double mx, double step, int dec,
 			    const char *suffix = nullptr)
@@ -363,7 +392,7 @@ struct FormBuilder {
 		sb->setKeyboardTracking(false);
 		if (suffix)
 			sb->setSuffix(suffix);
-		form->addRow(label, sb);
+		form->addRow(label, keyed(sb, key));
 		addField([sb, key](obs_data_t *d) {
 			std::string leaf;
 			obs_data_t *o = leafObj(d, key, leaf);
@@ -402,7 +431,7 @@ struct FormBuilder {
 	QCheckBox *check(const char *label, const std::string &key)
 	{
 		auto *cb = new QCheckBox(label);
-		form->addRow("", cb);
+		form->addRow("", keyed(cb, key));
 		addField([cb, key](obs_data_t *d) {
 			std::string leaf;
 			obs_data_t *o = leafObj(d, key, leaf);
@@ -467,7 +496,7 @@ struct FormBuilder {
 	{
 		auto *b = new QPushButton();
 		b->setFlat(false);
-		form->addRow(label, b);
+		form->addRow(label, keyed(b, key, alpha ? 4 : 3));
 		auto cur = std::make_shared<struct vec4>();
 		addField([b, key, alpha, cur](obs_data_t *d) {
 			std::string leaf;
@@ -622,6 +651,13 @@ PropertiesPanel::PropertiesPanel(Editor *ed, QWidget *parent) : QWidget(parent),
 	buildWorld();
 	connect(ed_, &Editor::selectionChanged, this, [this]() { refresh(false); });
 	connect(ed_, &Editor::sceneChanged, this, [this]() { refresh(false); });
+	/* the playhead moves without a scene change while scrubbing / playing: poll the key diamonds */
+	auto *keyTimer = new QTimer(this);
+	connect(keyTimer, &QTimer::timeout, this, [this]() {
+		if (isVisible())
+			updateKeyButtons();
+	});
+	keyTimer->start(120);
 	refresh(true);
 }
 
@@ -648,6 +684,11 @@ void PropertiesPanel::refresh(bool force)
 			if (f.env)
 				keep.push_back(f);
 		fields_ = keep;
+		std::vector<KeyField> keepKeys;
+		for (auto &k : keyFields_)
+			if (k.env)
+				keepKeys.push_back(k);
+		keyFields_ = keepKeys;
 		for (auto &t : tf_)
 			t = nullptr;
 		clearLayout(objLay_);
@@ -670,6 +711,7 @@ void PropertiesPanel::refresh(bool force)
 		tabs_->setTabEnabled(tabs_->indexOf(matPage_), n && n->kind == M3D_NODE_MESH && !n->fx);
 	}
 	loadValues();
+	updateKeyButtons();
 }
 
 void PropertiesPanel::loadValues()
@@ -729,6 +771,49 @@ void PropertiesPanel::writeTransform()
 	ed_->commit("Transform", "xf:" + std::to_string(shown_));
 }
 
+QWidget *PropertiesPanel::keyRow(QWidget *field, m3d_id node, const std::vector<std::string> &paths, int xfGroup,
+				  bool env)
+{
+	auto *row = new QWidget();
+	auto *h = new QHBoxLayout(row);
+	h->setContentsMargins(0, 0, 0, 0);
+	h->setSpacing(2);
+	h->addWidget(field, 1);
+	auto *btn = new QToolButton();
+	btn->setAutoRaise(true);
+	btn->setFocusPolicy(Qt::NoFocus);
+	btn->setFixedSize(18, 18);
+	btn->setCursor(Qt::PointingHandCursor);
+	btn->setToolTip(T("Studio.AnimKeyTip"));
+	btn->setProperty("keyState", -1);
+	h->addWidget(btn, 0, Qt::AlignVCenter);
+	m3d_id target = env ? 0 : node;
+	connect(btn, &QToolButton::clicked, this, [this, target, paths, xfGroup]() {
+		ed_->toggleKey(target, paths, xfGroup);
+		updateKeyButtons();
+	});
+	keyFields_.push_back({env, btn, target, paths});
+	return row;
+}
+
+void PropertiesPanel::updateKeyButtons()
+{
+	for (auto &k : keyFields_) {
+		if (!k.btn)
+			continue;
+		int st = ed_->keyState(k.node, k.paths);
+		if (k.btn->property("keyState").toInt() == st)
+			continue;
+		k.btn->setProperty("keyState", st);
+		/* 0: not animated (hollow grey), 1: animated, no key here (yellow outline), 2: key on this frame */
+		static const char *colors[3] = {"#8a8a8a", "#d9b84a", "#ffc72c"};
+		k.btn->setText(QString::fromUtf8(st == 2 ? "\u25C6" : "\u25C7"));
+		k.btn->setStyleSheet(QString("QToolButton { color: %1; border: none; padding: 0px; font-size: 14px; }"
+					     "QToolButton:hover { color: #ffe08a; }")
+					     .arg(colors[st < 0 ? 0 : (st > 2 ? 2 : st)]));
+	}
+}
+
 void PropertiesPanel::buildObject(QVBoxLayout *l, const NodeInfo &n)
 {
 	QFormLayout *f = group(l, "Studio.Object");
@@ -776,7 +861,10 @@ void PropertiesPanel::buildObject(QVBoxLayout *l, const NodeInfo &n)
 			connect(sb, &QDoubleSpinBox::valueChanged, this, [this](double) { writeTransform(); });
 			h->addWidget(sb, 1);
 		}
-		t->addRow(T(rows[r]), row);
+		static const char *paths[3][3] = {
+			{"pos.x", "pos.y", "pos.z"}, {"rot.x", "rot.y", "rot.z"}, {"scale.x", "scale.y", "scale.z"}};
+		static const int groups[3] = {M3D_KEY_LOC, M3D_KEY_ROT, M3D_KEY_SCALE};
+		t->addRow(T(rows[r]), keyRow(row, id, {paths[r][0], paths[r][1], paths[r][2]}, groups[r], false));
 	}
 	auto *reset = new QPushButton(T("Studio.ResetTransform"));
 	connect(reset, &QPushButton::clicked, this, [this, id]() {

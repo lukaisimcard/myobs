@@ -81,6 +81,8 @@ StudioWindow::StudioWindow(obs_source_t *src) : QMainWindow(nullptr)
 	resizeDocks({outDock, propDock}, {260, 600}, Qt::Vertical);
 	resizeDocks({outDock}, {380}, Qt::Horizontal);
 	CreateMaterialsDock(this, ed_.get(), outDock, vp_, outliner_); /* shared materials, Ctrl+L, drops */
+	timelineDock_ = CreateTimelineDock(this, ed_.get()); /* keyframes, playback */
+	resizeDocks({timelineDock_}, {170}, Qt::Vertical);
 
 	status_ = new QLabel(this);
 	status_->setTextInteractionFlags(Qt::NoTextInteraction);
@@ -313,6 +315,28 @@ void StudioWindow::buildMenus()
 	autoPerspAct_->setCheckable(true);
 	autoPerspAct_->setChecked(true);
 	connect(autoPerspAct_, &QAction::toggled, this, [vp](bool on) { vp->autoPersp = on; });
+
+	QMenu *anim = mb->addMenu(T("Studio.AnimMenu"));
+	anim->addAction(QString(T("Studio.AnimPlay")) + "\tSpace", this, [ed]() { ed->togglePlay(); });
+	anim->addAction(QString(T("Studio.AnimToStart")) + "\tShift+Left", this, [ed]() { ed->jumpToEdge(false); });
+	anim->addAction(QString(T("Studio.AnimToEnd")) + "\tShift+Right", this, [ed]() { ed->jumpToEdge(true); });
+	anim->addAction(QString(T("Studio.AnimPrevFrame")) + "\tLeft", this, [ed]() { ed->stepFrames(-1); });
+	anim->addAction(QString(T("Studio.AnimNextFrame")) + "\tRight", this, [ed]() { ed->stepFrames(1); });
+	anim->addAction(QString(T("Studio.AnimPrevKey")) + "\tDown", this, [ed]() { ed->jumpToKey(-1); });
+	anim->addAction(QString(T("Studio.AnimNextKey")) + "\tUp", this, [ed]() { ed->jumpToKey(1); });
+	anim->addSeparator();
+	anim->addAction(QString(T("Studio.AnimKeyLocRotScale")) + "\tI", this, [ed]() { ed->insertKeys(M3D_KEY_TRANSFORM); });
+	anim->addAction(T("Studio.AnimKeyLoc"), this, [ed]() { ed->insertKeys(M3D_KEY_LOC); });
+	anim->addAction(T("Studio.AnimKeyRot"), this, [ed]() { ed->insertKeys(M3D_KEY_ROT); });
+	anim->addAction(T("Studio.AnimKeyScale"), this, [ed]() { ed->insertKeys(M3D_KEY_SCALE); });
+	anim->addAction(QString(T("Studio.AnimDeleteAtPlayhead")) + "\tAlt+I", this, [ed]() { ed->deleteKeysAtCurrent(); });
+	anim->addAction(T("Studio.AnimClear"), this, [ed]() { ed->clearKeys(); });
+	anim->addSeparator();
+	QAction *autoKeyAct = anim->addAction(T("Studio.AnimAutoKey"));
+	autoKeyAct->setCheckable(true);
+	connect(anim, &QMenu::aboutToShow, this, [ed, autoKeyAct]() { autoKeyAct->setChecked(ed->autoKey); });
+	connect(autoKeyAct, &QAction::toggled, this, [ed](bool on) { ed->autoKey = on; });
+	anim->addAction(timelineDock_->toggleViewAction());
 
 	QMenu *help = mb->addMenu("&Help");
 	help->addAction(T("Studio.Help"), this,
@@ -987,6 +1011,7 @@ static QAction *g_toolsAction = nullptr;
 void CamNavTestHook(); /* ed-camnav-test.cpp */
 void GlbCamTestHook(); /* ed-glbcam-test.cpp */
 void FxTestHook();     /* ed-fx-test.cpp */
+void AnimTestHook();   /* ed-anim-test.cpp */
 
 static void frontendEvent(enum obs_frontend_event event, void *)
 {
@@ -1006,6 +1031,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 		CamNavTestHook();
 		GlbCamTestHook();
 		FxTestHook();
+		AnimTestHook();
 		const char *test = getenv("MYOBS_3D_STUDIO_TEST");
 		if (test && *test) {
 			std::string dir = test;

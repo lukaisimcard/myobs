@@ -29,7 +29,9 @@
  *   fog_end, fog_density, shadows, shadow_size, shadow_bias, shadow_pcf, shadow_distance,
  *   aa ("none"|"fxaa"|"ssaa2"), normal_maps, max_lights, active_camera (int)
  * Scene: { version: 2, next_id, env {...}, materials: [ {id, name, material keys} ],
- *         nodes: [ node settings in tree order (parents first) ] }
+ *         nodes: [ node settings in tree order (parents first) ],
+ *         animation: { start, end, fps, speed, loop ("once"|"repeat"|"pingpong"), autoplay, playing, time,
+ *                      tracks: [ {node (0 = env), path (see scene.h), keys: [ {t, v, interp} ]} ] } }
  * Version 1 saves have no "materials": inline mesh materials are migrated into the library on load.
  */
 #include "scene.h"
@@ -533,6 +535,9 @@ obs_data_t *m3d_scene_save(m3d_scene *s)
 		save_rec(s, arr, s->roots.array[i], 0);
 	obs_data_set_array(d, "nodes", arr);
 	obs_data_array_release(arr);
+	obs_data_t *anim = m3d_anim_save(s);
+	obs_data_set_obj(d, "animation", anim);
+	obs_data_release(anim);
 	m3d_scene_unlock(s);
 	return d;
 }
@@ -578,6 +583,9 @@ void m3d_scene_load(m3d_scene *s, obs_data_t *data)
 		m3d_id next = (m3d_id)obs_data_get_int(data, "next_id");
 		if (next > s->next_id)
 			s->next_id = next;
+		obs_data_t *anim = obs_data_get_obj(data, "animation");
+		m3d_anim_load(s, anim); /* after the nodes: tracks reference them */
+		obs_data_release(anim);
 	}
 	m3d_materials_after_load(s, data && HAS(data, "materials"));
 	if (s->active_camera) {

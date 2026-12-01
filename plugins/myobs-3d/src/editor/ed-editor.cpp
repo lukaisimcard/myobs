@@ -78,7 +78,8 @@ Editor::Editor(obs_source_t *src) : doc(src)
 {
 	refreshCache(true);
 	undo.reset(doc.serialize());
-	poll_.setInterval(100);
+	snapshotPose();
+	poll_.setInterval(33); /* cheap when nothing changed; follows the playing animation smoothly */
 	connect(&poll_, &QTimer::timeout, this, [this]() { refreshCache(false); });
 }
 
@@ -182,9 +183,12 @@ std::vector<m3d_id> Editor::topSelection() const
 
 void Editor::commit(const std::string &label, const std::string &key)
 {
+	if (autoKey && !keying_)
+		autoKeyChanges(); /* records the edit as keyframes before the undo step is taken */
 	undo.push(doc.serialize(), label, key);
 	doc.store(); /* write the scene into the source settings, so saving the collection keeps it */
 	refreshCache(true);
+	snapshotPose();
 	emit undoChanged();
 }
 
@@ -195,9 +199,13 @@ void Editor::doUndo()
 	const std::string *s = undo.undo();
 	if (!s)
 		return;
+	float t = animTime();
+	bool playing = animPlaying();
 	doc.load(*s);
+	restoreClock(t, playing); /* undo changes keys, not where the playhead is */
 	doc.store();
 	refreshCache(true);
+	snapshotPose();
 	emit undoChanged();
 }
 
@@ -208,9 +216,13 @@ void Editor::doRedo()
 	const std::string *s = undo.redo();
 	if (!s)
 		return;
+	float t = animTime();
+	bool playing = animPlaying();
 	doc.load(*s);
+	restoreClock(t, playing);
 	doc.store();
 	refreshCache(true);
+	snapshotPose();
 	emit undoChanged();
 }
 

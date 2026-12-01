@@ -168,6 +168,7 @@ m3d_scene *m3d_scene_create(void)
 	s->quality.normal_maps = true;
 	s->quality.max_lights = 8;
 	s->revision = 1;
+	m3d_anim_init(&s->anim);
 	return s;
 }
 
@@ -206,6 +207,8 @@ void m3d_scene_clear(m3d_scene *s)
 	da_free(s->nodes);
 	da_free(s->roots);
 	m3d_materials_free(s);
+	m3d_anim_clear_tracks(&s->anim);
+	m3d_anim_init(&s->anim);
 	s->active_camera = 0;
 	m3d_scene_changed(s, M3D_CHANGE_ALL, 0);
 	m3d_scene_unlock(s);
@@ -220,6 +223,7 @@ void m3d_scene_release(m3d_scene *s)
 	da_free(s->nodes);
 	da_free(s->roots);
 	m3d_materials_free(s);
+	m3d_anim_free(&s->anim);
 	bfree(s->env.bg_source);
 	signal_handler_destroy(s->sig);
 	pthread_mutex_destroy(&s->mutex);
@@ -501,6 +505,7 @@ static void remove_rec(m3d_scene *s, m3d_id id)
 	unlink_child(s, n);
 	if (s->active_camera == id)
 		s->active_camera = 0;
+	m3d_anim_drop_node(s, id);
 	da_erase_item(s->nodes, &n);
 	node_free(n);
 }
@@ -555,6 +560,7 @@ static m3d_id dup_rec(m3d_scene *s, struct m3d_node *src, m3d_id parent, int ind
 		n->camera = src->camera;
 		break;
 	}
+	m3d_anim_copy_node(s, src->id, id); /* keyframes come along */
 	link_child(s, parent, id, index);
 	/* copy the child list first: the array may move while we add nodes */
 	size_t nc = src->children.num;

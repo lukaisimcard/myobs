@@ -10,6 +10,7 @@
 #include <obs.hpp>
 #include <memory>
 #include <mutex>
+#include <map>
 #include <set>
 #include <vector>
 #include <string>
@@ -24,6 +25,7 @@ class QDoubleSpinBox;
 class QCheckBox;
 class QLineEdit;
 class QVBoxLayout;
+class QDockWidget;
 
 namespace ed {
 
@@ -287,6 +289,16 @@ private:
 	void buildEffect(QVBoxLayout *l, const NodeInfo &n);
 	void buildWorld();
 	void writeTransform();
+	/* keyframe diamonds next to animatable fields */
+	struct KeyField {
+		bool env;
+		QToolButton *btn;
+		m3d_id node;
+		std::vector<std::string> paths;
+	};
+	std::vector<KeyField> keyFields_;
+	QWidget *keyRow(QWidget *field, m3d_id node, const std::vector<std::string> &paths, int xfGroup, bool env);
+	void updateKeyButtons();
 };
 
 /* one editor per 3D scene source */
@@ -343,6 +355,28 @@ public:
 	void populateAddMenu(class QMenu *m, QWidget *parent);
 	void populateObjectMenu(class QMenu *m, QWidget *parent);
 
+	/* ---- keyframe animation (ed-anim.cpp). Time in seconds; keys land on whole frames. ---- */
+	bool autoKey = false; /* transform edits record keys (and edits of already animated properties) */
+	float animTime() const;
+	float animFps() const;
+	bool animPlaying() const;
+	void setAnimTime(float t); /* scrub: poses the scene, no undo step */
+	void setPlaying(bool on);
+	void togglePlay();
+	void stepFrames(int n);
+	void jumpToKey(int dir);      /* next (+1) / previous (-1) key of the selection (everything when none) */
+	void jumpToEdge(bool end);
+	void insertKeys(int what);    /* M3D_KEY_* on the selected objects at the current frame */
+	void deleteKeysAtCurrent();   /* selected objects, current frame */
+	void clearKeys();             /* selected objects: every keyframe */
+	/* properties panel diamonds: toggle the key of these paths at the current frame (xfGroup: M3D_KEY_* to key
+	 * a whole transform group with rotation unwrapping) */
+	void toggleKey(m3d_id node, const std::vector<std::string> &paths, int xfGroup);
+	int keyState(m3d_id node, const std::vector<std::string> &paths) const; /* 0 none, 1 animated, 2 key here */
+	std::vector<float> keyTimes(const std::vector<m3d_id> &nodes, bool all) const;
+	void snapshotPose(); /* reference pose for auto key */
+	void commitAnim(const std::string &label, const std::string &key = {}); /* undo step without auto key */
+
 signals:
 	void sceneChanged();
 	void selectionChanged();
@@ -354,6 +388,10 @@ private:
 	bool live_ = false;
 	QString lastDir_;
 	m3d_id placeNew(m3d_id id, const char *label);
+	std::map<m3d_id, Xf> pose_;
+	bool keying_ = false; /* inside an animation command: no auto key */
+	void autoKeyChanges();
+	void restoreClock(float t, bool playing);
 };
 
 class StudioWindow : public QMainWindow {
@@ -378,6 +416,7 @@ private:
 	Outliner *outliner_ = nullptr;
 	PropertiesPanel *props_ = nullptr;
 	QLabel *status_ = nullptr, *viewLabel_ = nullptr;
+	QDockWidget *timelineDock_ = nullptr;
 	QToolButton *modeBtns_[4] = {};
 	QToolButton *camBtn_ = nullptr, *renderBtn_ = nullptr, *snapBtn_ = nullptr, *localBtn_ = nullptr,
 		    *orthoBtn_ = nullptr, *lockBtn_ = nullptr;
@@ -395,6 +434,7 @@ private:
 };
 
 const std::vector<std::pair<const char *, const char *>> &FxPresetOptions(); /* fx preset key, label key */
+QDockWidget *CreateTimelineDock(QMainWindow *w, Editor *ed); /* ed-timeline.cpp */
 const char *T(const char *key); /* UI string (locale or built-in English) */
 StudioWindow *OpenStudio(obs_source_t *src); /* nullptr: selected or first 3D scene, creates one if none */
 void CollectVideoSources(std::vector<std::string> &out, obs_source_t *self);

@@ -1917,6 +1917,39 @@ bool Viewport::handleKey(int key, Qt::KeyboardModifiers mods, bool keypad, bool 
 		break;
 	case Qt::Key_Escape:
 		return true;
+	/* animation (Blender keys): I key, Alt+I unkey, Space play, arrows step / jump */
+	case Qt::Key_I:
+		if (ctrl)
+			break;
+		if (alt)
+			ed_->deleteKeysAtCurrent();
+		else if (!autoRepeat)
+			ed_->insertKeys(M3D_KEY_TRANSFORM);
+		return true;
+	case Qt::Key_Space:
+		if (ctrl || alt)
+			break;
+		if (!autoRepeat) {
+			if (shift)
+				ed_->jumpToEdge(false);
+			ed_->togglePlay();
+		}
+		return true;
+	case Qt::Key_Left:
+	case Qt::Key_Right:
+		if (ctrl || alt)
+			break;
+		if (shift)
+			ed_->jumpToEdge(key == Qt::Key_Right);
+		else
+			ed_->stepFrames(key == Qt::Key_Right ? 1 : -1);
+		return true;
+	case Qt::Key_Up:
+	case Qt::Key_Down:
+		if (ctrl || alt || shift)
+			break;
+		ed_->jumpToKey(key == Qt::Key_Up ? 1 : -1);
+		return true;
 	default:
 		break;
 	}

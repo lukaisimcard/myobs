@@ -20,6 +20,7 @@ target_sources(
     src/scene/scene-io.c
     src/scene/scene-materials.c
     src/scene/fx.c
+    src/scene/anim.c
     src/scene/modifiers.h
     src/scene/modifiers.c
     src/scene/view.c

@@ -230,6 +230,103 @@ struct m3d_quality {
 	int max_lights;     /* 1..8, default 8 */
 };
 
+/* ---- keyframe animation (anim.c) ----
+ * A track animates one float property of one node (node 0 = the scene environment) with keyframes.
+ * Property paths are the node's settings keys, vectors / colors get a component suffix:
+ *   any node: pos.x/y/z, rot.x/y/z (euler degrees, may exceed 360 for spins), scale.x/y/z, visible (0/1)
+ *   mesh:     material.base_color.r/g/b/a, material.metallic, material.roughness, material.emissive.r/g/b,
+ *             material.emissive_strength (a shared library material animates every user),
+ *             fx.density, fx.intensity, fx.speed, fx.noise_scale, fx.size, fx.gravity, fx.spread,
+ *             fx.color.r/g/b, fx.color2.r/g/b
+ *   light:    color.r/g/b, intensity, range, inner_cone, outer_cone
+ *   camera:   fov, ortho_size
+ *   layer:    opacity, width, curve
+ *   env (0):  ambient.r/g/b, ambient_intensity, fog_color.r/g/b, fog_start, fog_end, fog_density,
+ *             bg_color.r/g/b/a, bg_color2.r/g/b/a
+ * The clock lives in the scene: the 3D Scene source advances it every frame while playing, the
+ * Studio scrubs it. Applying writes the evaluated values into the nodes (the scene holds the posed
+ * values, like Blender), so everything that reads the scene just follows. */
+enum m3d_interp {
+	M3D_INTERP_CONSTANT = 0, /* hold, jump at the next key */
+	M3D_INTERP_LINEAR,
+	M3D_INTERP_BEZIER,       /* smooth (auto-clamped tangents: no overshoot), default */
+	M3D_INTERP_EASE_IN,
+	M3D_INTERP_EASE_OUT,
+	M3D_INTERP_EASE_IN_OUT,
+	M3D_INTERP_BACK,         /* overshoots a little and settles */
+	M3D_INTERP_BOUNCE,
+	M3D_INTERP_ELASTIC,
+	M3D_INTERP_COUNT
+};
+
+enum m3d_anim_loop { M3D_LOOP_ONCE = 0 /* stop at the end */, M3D_LOOP_REPEAT = 1, M3D_LOOP_PINGPONG = 2 };
+
+struct m3d_key {
+	float t;    /* seconds */
+	float v;
+	int interp; /* enum m3d_interp: how the curve goes from this key to the next */
+};
+
+struct m3d_track {
+	m3d_id node; /* 0 = environment */
+	char *path;
+	DARRAY(struct m3d_key) keys; /* sorted by t, unique times */
+};
+
+struct m3d_anim {
+	DARRAY(struct m3d_track) tracks;
+	float start, end; /* seconds, playback range (default 0..5) */
+	float fps;        /* timeline frame rate (key snapping, frame display), default 30 */
+	float speed;      /* playback speed multiplier, default 1 */
+	int loop;         /* enum m3d_anim_loop, default repeat */
+	bool autoplay;    /* restart and play when the source goes on air (program), default true */
+	bool playing;
+	float time;       /* current time, seconds */
+	/* runtime */
+	int dir;          /* ping-pong direction, 1 / -1 */
+};
+
+void m3d_anim_init(struct m3d_anim *a);
+void m3d_anim_free(struct m3d_anim *a);
+void m3d_anim_clear_tracks(struct m3d_anim *a);
+const char *m3d_interp_name(int interp);
+int m3d_interp_from_name(const char *name); /* -1 unknown */
+float m3d_interp_ease(int interp, float u); /* 0..1 -> 0..1 (non-bezier modes) */
+float m3d_track_eval(const struct m3d_track *t, float time);
+
+/* everything below: inside the scene lock */
+typedef struct m3d_scene m3d_scene;
+bool m3d_anim_prop_get(m3d_scene *s, m3d_id node, const char *path, float *out);
+bool m3d_anim_prop_set(m3d_scene *s, m3d_id node, const char *path, float v);
+struct m3d_track *m3d_anim_find_track(m3d_scene *s, m3d_id node, const char *path);
+/* insert or replace the key at t (same frame). interp < 0: keeps the old key's / default. Returns false
+ * when the property does not exist on that node. */
+bool m3d_anim_set_key(m3d_scene *s, m3d_id node, const char *path, float t, float v, int interp);
+bool m3d_anim_remove_key(m3d_scene *s, m3d_id node, const char *path, float t);
+void m3d_anim_remove_track(m3d_scene *s, m3d_id node, const char *path);
+/* key the current value of a property (rotation axes are unwrapped to stay close to the curve) */
+bool m3d_anim_key_current(m3d_scene *s, m3d_id node, const char *path, float t);
+enum { M3D_KEY_LOC = 1, M3D_KEY_ROT = 2, M3D_KEY_SCALE = 4, M3D_KEY_TRANSFORM = 7 };
+int m3d_anim_key_transform(m3d_scene *s, m3d_id node, float t, int what); /* returns keys written */
+/* removes the keys at t of a node (path NULL = every track of it); returns how many */
+int m3d_anim_remove_keys_at(m3d_scene *s, m3d_id node, float t);
+/* moves the keys at time `from` of the listed nodes (count 0 = all tracks) to `to` */
+int m3d_anim_move_keys(m3d_scene *s, const m3d_id *nodes, size_t count, float from, float to);
+bool m3d_anim_node_has_keys(m3d_scene *s, m3d_id node);
+int m3d_anim_key_index(m3d_scene *s, const struct m3d_track *t, float time); /* -1: no key on that frame */
+/* sets the interpolation of the keys at `time` of the listed nodes (count 0 = all); returns how many */
+int m3d_anim_set_interp(m3d_scene *s, const m3d_id *nodes, size_t count, float time, int interp);
+void m3d_anim_drop_node(m3d_scene *s, m3d_id node);
+void m3d_anim_copy_node(m3d_scene *s, m3d_id from, m3d_id to);
+/* writes the curves at a->time into the scene (marks the touched nodes changed) */
+void m3d_anim_apply(m3d_scene *s);
+void m3d_anim_set_time(m3d_scene *s, float t); /* any t >= 0, applies */
+/* advance while playing (loop / ping-pong / stop at the end), applies; true when something moved */
+bool m3d_anim_tick(m3d_scene *s, float seconds);
+float m3d_anim_snap(const struct m3d_anim *a, float t); /* to the nearest frame */
+obs_data_t *m3d_anim_save(m3d_scene *s);
+void m3d_anim_load(m3d_scene *s, obs_data_t *d);
+
 struct m3d_node {
 	m3d_id id;
 	char *name;
@@ -260,8 +357,6 @@ enum m3d_change {
 	M3D_CHANGE_ALL = 0xff,
 };
 
-typedef struct m3d_scene m3d_scene;
-
 struct m3d_scene {
 	volatile long refs;
 	pthread_mutex_t mutex; /* recursive */
@@ -281,6 +376,7 @@ struct m3d_scene {
 	DARRAY(struct m3d_material_entry *) materials; /* shared material library (scene-materials.c) */
 	m3d_id next_material_id;
 	bool mat_dirty;                  /* mesh mat_rt pointers need a rebuild */
+	struct m3d_anim anim;            /* keyframe animation + clock (anim.c) */
 };
 
 /* ---- lifetime / locking ---- */

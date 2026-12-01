@@ -389,6 +389,10 @@ static void src_defaults(obs_data_t *st)
 	obs_data_set_default_bool(st, "normal_maps", true);
 }
 
+static void hk_play(void *data, obs_hotkey_id id, obs_hotkey_t *hk, bool pressed);
+static void hk_restart(void *data, obs_hotkey_id id, obs_hotkey_t *hk, bool pressed);
+static void hk_stop(void *data, obs_hotkey_id id, obs_hotkey_t *hk, bool pressed);
+
 static void *src_create(obs_data_t *st, obs_source_t *source)
 {
 	struct scene_src *s = bzalloc(sizeof(*s));
@@ -402,6 +406,9 @@ static void *src_create(obs_data_t *st, obs_source_t *source)
 		s->dump_path = bstrdup(dump);
 	s->dump_frame = 90;
 	src_update(s, st);
+	obs_hotkey_register_source(source, "myobs3d.anim_play", T("AnimPlayPause"), hk_play, s);
+	obs_hotkey_register_source(source, "myobs3d.anim_restart", T("AnimRestart"), hk_restart, s);
+	obs_hotkey_register_source(source, "myobs3d.anim_stop", T("AnimStop"), hk_stop, s);
 	return s;
 }
 
@@ -695,6 +702,88 @@ static void src_tick(void *data, float seconds)
 	struct scene_src *s = data;
 	if (m3d_navctl_tick(&s->nav, seconds))
 		nav_apply(s);
+	/* keyframe animation: the scene clock runs here (one source per scene), the Studio follows */
+	if (s->scene->anim.playing) {
+		m3d_scene_lock(s->scene);
+		m3d_anim_tick(s->scene, seconds);
+		m3d_scene_unlock(s->scene);
+	}
+}
+
+/* ---- animation control (hotkeys, properties buttons, going on air) ---- */
+
+static void anim_play(struct scene_src *s, int mode) /* 0 toggle, 1 play, 2 pause, 3 restart */
+{
+	m3d_scene_lock(s->scene);
+	struct m3d_anim *a = &s->scene->anim;
+	if (mode == 3) {
+		a->dir = 1;
+		m3d_anim_set_time(s->scene, a->start);
+		a->playing = true;
+	} else {
+		bool play = mode == 0 ? !a->playing : mode == 1;
+		if (play && a->loop == M3D_LOOP_ONCE && a->time >= a->end)
+			m3d_anim_set_time(s->scene, a->start); /* finished: play again from the start */
+		a->playing = play;
+	}
+	m3d_scene_unlock(s->scene);
+}
+
+static void src_activate(void *data)
+{
+	struct scene_src *s = data;
+	m3d_scene_lock(s->scene);
+	bool go = s->scene->anim.autoplay && s->scene->anim.tracks.num;
+	m3d_scene_unlock(s->scene);
+	if (go)
+		anim_play(s, 3);
+}
+
+static void hk_play(void *data, obs_hotkey_id id, obs_hotkey_t *hk, bool pressed)
+{
+	(void)id;
+	(void)hk;
+	if (pressed)
+		anim_play(data, 0);
+}
+
+static void hk_restart(void *data, obs_hotkey_id id, obs_hotkey_t *hk, bool pressed)
+{
+	(void)id;
+	(void)hk;
+	if (pressed)
+		anim_play(data, 3);
+}
+
+static void hk_stop(void *data, obs_hotkey_id id, obs_hotkey_t *hk, bool pressed)
+{
+	(void)id;
+	(void)hk;
+	struct scene_src *s = data;
+	if (!pressed)
+		return;
+	m3d_scene_lock(s->scene);
+	s->scene->anim.playing = false;
+	m3d_anim_set_time(s->scene, s->scene->anim.start);
+	m3d_scene_unlock(s->scene);
+}
+
+static bool anim_play_clicked(obs_properties_t *props, obs_property_t *p, void *data)
+{
+	(void)props;
+	(void)p;
+	if (data)
+		anim_play(data, 0);
+	return false;
+}
+
+static bool anim_restart_clicked(obs_properties_t *props, obs_property_t *p, void *data)
+{
+	(void)props;
+	(void)p;
+	if (data)
+		anim_play(data, 3);
+	return false;
 }
 
 /* ---- properties ---- */
@@ -829,6 +918,8 @@ static obs_properties_t *src_properties(void *data)
 	obs_properties_add_float(g, "shadow_distance", T("ShadowDistance"), 1, 1000, 1);
 	obs_properties_add_group(props, "shadows_group", T("ShadowsGroup"), OBS_GROUP_NORMAL, g);
 
+	obs_properties_add_button2(props, "anim_play", T("AnimPlayPause"), anim_play_clicked, s);
+	obs_properties_add_button2(props, "anim_restart", T("AnimRestart"), anim_restart_clicked, s);
 	obs_properties_add_button2(props, "add_demo", T("AddDemo"), add_demo_clicked, s);
 	return props;
 }
@@ -863,6 +954,7 @@ struct obs_source_info m3d_scene_source_info = {
 	.get_height = src_height,
 	.video_render = src_render,
 	.video_tick = src_tick,
+	.activate = src_activate,
 	.mouse_click = src_mouse_click,
 	.mouse_move = src_mouse_move,
 	.mouse_wheel = src_mouse_wheel,
