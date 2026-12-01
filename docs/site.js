@@ -16,7 +16,11 @@
   var os = detectOS();
   var OS_NAME = { windows: 'Windows', mac: 'macOS', linux: 'Linux' };
   var mine = os && document.querySelector('.dl[data-os="' + os + '"]');
-  if (mine) {
+  if (mine && mine.classList.contains('dl-soon')) {
+    mine.classList.add('is-you');
+    document.getElementById('hero-fine').textContent = OS_NAME[os] + ' builds are coming soon \u00b7 Windows available now';
+    mine = null;
+  } else if (mine) {
     mine.classList.add('is-you');
     mine.parentNode.insertBefore(mine, mine.parentNode.firstChild);
     document.getElementById('hero-dl').textContent = 'Download for ' + OS_NAME[os];
@@ -121,7 +125,7 @@
       hero.setAttribute('download', '');
       fine.textContent = 'myobs ' + rel.tag_name + ' \u00b7 ' + size(p[0].size) + ' \u00b7 Other platforms and portable builds below';
     } else if (rel.tag_name) {
-      fine.textContent = 'myobs ' + rel.tag_name + ' \u00b7 Windows \u00b7 macOS \u00b7 Linux \u00b7 GPL-2.0';
+      if (!(os === 'mac' || os === 'linux')) fine.textContent = 'myobs ' + rel.tag_name + ' \u00b7 Windows \u00b7 macOS and Linux coming soon \u00b7 GPL-2.0';
     }
   }
 
