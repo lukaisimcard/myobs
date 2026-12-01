@@ -64,6 +64,11 @@ string lastLogFile;
 string lastCrashLogFile;
 
 extern bool portable_mode;
+/* myobs: installed myobs keeps its settings in <user config>/myobs/obs-studio, not in OBS Studio's
+ * folder (frontend/myobs/MyobsConfigDir.cpp). Portable mode is unchanged. */
+std::string MyobsConfigSubpath(const char *name);
+void MyobsOfferConfigImport();
+
 extern bool safe_mode;
 extern bool multi;
 extern bool disable_3p_plugins;
@@ -1131,6 +1136,9 @@ void OBSApp::AppInit()
 
 	QAccessible::installFactory(alignmentSelectorFactory);
 
+	if (!IsPortableMode())
+		MyobsOfferConfigImport(); /* myobs: one-time import from OBS Studio's folder */
+
 	if (!MakeUserDirs()) {
 		throw "Failed to create required user directories";
 	}
@@ -1776,10 +1784,10 @@ int GetAppConfigPath(char *path, size_t size, const char *name)
 			return snprintf(path, size, CONFIG_PATH);
 		}
 	} else {
-		return os_get_config_path(path, size, name);
+		return os_get_config_path(path, size, MyobsConfigSubpath(name).c_str());
 	}
 #else
-	return os_get_config_path(path, size, name);
+	return os_get_config_path(path, size, MyobsConfigSubpath(name).c_str());
 #endif
 }
 
@@ -1795,10 +1803,10 @@ char *GetAppConfigPathPtr(const char *name)
 			return NULL;
 		}
 	} else {
-		return os_get_config_path_ptr(name);
+		return os_get_config_path_ptr(MyobsConfigSubpath(name).c_str());
 	}
 #else
-	return os_get_config_path_ptr(name);
+	return os_get_config_path_ptr(MyobsConfigSubpath(name).c_str());
 #endif
 }
 

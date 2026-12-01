@@ -111,6 +111,7 @@ std::once_flag saveOnceFlag;
 }
 
 extern void setupDockAction(QDockWidget *dock);
+#include <myobs/MyobsVersion.hpp>
 extern void MyobsInit(OBSBasic *main);
 extern void MyobsFirstRun(OBSBasic *main);
 
@@ -1986,10 +1987,8 @@ void OBSBasic::UpdateTitleBar()
 	const char *profile = config_get_string(App()->GetUserConfig(), "Basic", "Profile");
 	const char *sceneCollection = config_get_string(App()->GetUserConfig(), "Basic", "SceneCollection");
 
-	/* myobs: "myobs <release>", release = latest git tag (version string up to the first '-') */
-	std::string release = App()->GetVersionString(false);
-	release = release.substr(0, release.find('-'));
-	name << "myobs " << release;
+	/* myobs: "myobs <MYOBS_VERSION>" (frontend/myobs/MyobsVersion.hpp) */
+	name << "myobs " << MYOBS_VERSION;
 	if (safe_mode) {
 		name << " (" << Str("TitleBar.SafeMode") << ")";
 	}

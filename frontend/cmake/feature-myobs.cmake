@@ -15,6 +15,7 @@ target_sources(
     myobs/MyobsCollectionData.cpp
     myobs/MyobsCommandPalette.cpp
     myobs/MyobsCompactStats.cpp
+    myobs/MyobsConfigDir.cpp
     myobs/MyobsControl.cpp
     myobs/MyobsControl.hpp
     myobs/MyobsDownstreamKeyer.cpp
@@ -35,6 +36,9 @@ target_sources(
     myobs/MyobsTheme.cpp
     myobs/MyobsThemeEditor.cpp
     myobs/MyobsThemeEditor.hpp
+    myobs/MyobsUpdater.cpp
+    myobs/MyobsUpdater.hpp
+    myobs/MyobsVersion.hpp
 )
 
 # myobs: see myobs_relax_warnings in plugins/CMakeLists.txt
