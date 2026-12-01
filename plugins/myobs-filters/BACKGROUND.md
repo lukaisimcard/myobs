@@ -26,7 +26,9 @@ Requirements (checked at runtime by `plugins/nv-filters/nv-filters.c`):
 On the webcam source, in this order:
 
 1. `NVIDIA Background Removal` (or `NVIDIA Background Blur Filter`)
-2. `Webcam Enhance (myobs)`: denoise, low light, skin smoothing, sharpen
+2. `Webcam Enhance (myobs)`: denoise, low light, skin smoothing, sharpen. For a very grainy webcam put
+   `Webcam Denoise (myobs)` first instead (same engine with spatial + chroma denoise, detail restore and
+   auto noise level) and set the Enhance denoise slider to 0
 3. `Virtual Key Light (myobs)` and/or `Looks (myobs)`
 4. `Shape Mask + Border (myobs)` last, so the border is drawn around the final image
 

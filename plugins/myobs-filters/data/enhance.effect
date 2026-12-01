@@ -1,10 +1,8 @@
 /*
  * myobs Webcam Enhance
  *
- * Denoise:  motion adaptive temporal denoise. The current frame is blended
- *           with the previous denoised frame where they are similar (static
- *           areas) and left alone where they differ (motion), so moving
- *           hands do not ghost. The result is kept as history.
+ * Denoise:  done by the Webcam Denoise engine (denoise.effect); its output
+ *           is YCoCg, so image is converted back when ycocg_in is set.
  * Enhance:  low light boost (exposure + shadow lift on luminance), skin
  *           smoothing (edge preserving bilateral blur, optionally limited
  *           to skin tones) and luma-only sharpening.
@@ -14,12 +12,9 @@
 
 uniform float4x4 ViewProj;
 uniform texture2d image;
-uniform texture2d prev_image;
 
 uniform float2 texel;
-uniform float temporal;      /* 0..0.95 */
-uniform float motion_thr;    /* luma difference treated as motion */
-uniform float have_prev;
+uniform float ycocg_in;      /* image is the denoiser output (YCoCg) */
 
 uniform float exposure;      /* linear gain */
 uniform float shadows;       /* 0..1 */
@@ -54,32 +49,14 @@ float luma(float3 c)
 
 /* ---------------------------------------------------------------- */
 
-float4 PSDenoise(VertData v_in) : TARGET
+float4 src(float2 uv)
 {
-	float2 uv = v_in.uv;
-	float4 cur = image.Sample(def_sampler, uv);
-	if (have_prev < 0.5 || temporal <= 0.0)
-		return cur;
-
-	float4 prev = prev_image.Sample(def_sampler, uv);
-
-	/* compare a small neighbourhood so sensor noise is not seen as motion */
-	float3 avg = cur.rgb * 0.5 +
-		     (image.Sample(def_sampler, uv + float2(texel.x, 0.0)).rgb +
-		      image.Sample(def_sampler, uv - float2(texel.x, 0.0)).rgb +
-		      image.Sample(def_sampler, uv + float2(0.0, texel.y)).rgb +
-		      image.Sample(def_sampler, uv - float2(0.0, texel.y)).rgb) * 0.125;
-	float3 pavg = prev.rgb * 0.5 +
-		      (prev_image.Sample(def_sampler, uv + float2(texel.x, 0.0)).rgb +
-		       prev_image.Sample(def_sampler, uv - float2(texel.x, 0.0)).rgb +
-		       prev_image.Sample(def_sampler, uv + float2(0.0, texel.y)).rgb +
-		       prev_image.Sample(def_sampler, uv - float2(0.0, texel.y)).rgb) * 0.125;
-
-	float3 d3 = abs(avg - pavg);
-	float diff = max(max(d3.r, d3.g), d3.b);
-	float still = 1.0 - smoothstep(motion_thr * 0.5, motion_thr * 1.5, diff);
-	float w = temporal * still;
-	return lerp(cur, prev, w);
+	float4 p = image.Sample(def_sampler, uv);
+	if (ycocg_in > 0.5) {
+		float t = p.r - p.b;
+		p.rgb = saturate(float3(t + p.g, p.r + p.b, t - p.g));
+	}
+	return p;
 }
 
 /* ---------------------------------------------------------------- */
@@ -99,7 +76,7 @@ float skin_mask(float3 c)
 float4 PSEnhance(VertData v_in) : TARGET
 {
 	float2 uv = v_in.uv;
-	float4 px = image.Sample(def_sampler, uv);
+	float4 px = src(uv);
 	float a = px.a;
 	float3 c = px.rgb;
 
@@ -111,7 +88,7 @@ float4 PSEnhance(VertData v_in) : TARGET
 		for (int y = -2; y <= 2; y++) {
 			for (int x = -2; x <= 2; x++) {
 				float2 o = float2((float)x, (float)y);
-				float3 s = image.Sample(def_sampler, uv + o * texel * smooth_radius).rgb;
+				float3 s = src(uv + o * texel * smooth_radius).rgb;
 				float dl = luma(s) - cl;
 				float ws = exp(-dot(o, o) * 0.18);
 				float wr = exp(-dl * dl * 220.0);
@@ -127,10 +104,10 @@ float4 PSEnhance(VertData v_in) : TARGET
 
 	/* luma-only sharpening (less on smoothed skin) */
 	if (sharpen > 0.0) {
-		float3 n = image.Sample(def_sampler, uv - float2(0.0, texel.y)).rgb;
-		float3 s = image.Sample(def_sampler, uv + float2(0.0, texel.y)).rgb;
-		float3 e = image.Sample(def_sampler, uv + float2(texel.x, 0.0)).rgb;
-		float3 w = image.Sample(def_sampler, uv - float2(texel.x, 0.0)).rgb;
+		float3 n = src(uv - float2(0.0, texel.y)).rgb;
+		float3 s = src(uv + float2(0.0, texel.y)).rgb;
+		float3 e = src(uv + float2(texel.x, 0.0)).rgb;
+		float3 w = src(uv - float2(texel.x, 0.0)).rgb;
 		float lap = luma(px.rgb) * 4.0 - luma(n) - luma(s) - luma(e) - luma(w);
 		float m = skin_only > 0.5 ? skin_mask(a > 0.0001 ? px.rgb / a : px.rgb) : 1.0;
 		float amount = sharpen * 0.6 * (1.0 - 0.7 * smoothing * m);
@@ -155,15 +132,6 @@ float4 PSEnhance(VertData v_in) : TARGET
 	}
 
 	return float4(saturate(u) * a, a);
-}
-
-technique Denoise
-{
-	pass
-	{
-		vertex_shader = VSDefault(v_in);
-		pixel_shader  = PSDenoise(v_in);
-	}
 }
 
 technique Enhance

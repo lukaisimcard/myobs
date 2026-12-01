@@ -9,6 +9,8 @@ target_sources(
           myobs-common.h
           upscale-filter.c
           enhance-filter.c
+          denoise-core.h
+          denoise-video-filter.c
           looks-filter.c
           shape-filter.c
           keylight-filter.c

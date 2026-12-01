@@ -2,19 +2,18 @@
  * myobs Webcam Enhance filter
  *
  * One filter that makes a cheap webcam look better:
- *   - temporal denoise (motion adaptive, keeps a history frame)
+ *   - denoise (the Webcam Denoise engine: motion adaptive temporal + light spatial, auto noise level)
  *   - low light boost (exposure and shadow lift)
  *   - skin smoothing (edge preserving, optionally skin tones only)
  *   - sharpening
  * with presets (Natural, Low light, Beauty, Crisp) that fill in the sliders.
  *
- * Pass 1 (Denoise) renders the source blended with the previous denoised
- * frame into one of two ping-pong textures; pass 2 (Enhance) draws it with
- * the grading, smoothing and sharpening. When the source is rendered more
- * than once per frame (preview + projector), the history only advances once.
+ * The denoiser (denoise-video-filter.c) renders the source into its history once per frame; the
+ * Enhance pass then draws that frame (YCoCg) with the grading, smoothing and sharpening.
  */
 
 #include "myobs-common.h"
+#include "denoise-core.h"
 
 #define S_PRESET "preset"
 #define S_APPLIED "applied_preset"
@@ -41,16 +40,13 @@ static const struct enhance_preset presets[] = {
 struct enhance_filter {
 	obs_source_t *context;
 	gs_effect_t *effect;
-	gs_eparam_t *p_image, *p_prev, *p_texel, *p_temporal, *p_motion, *p_have_prev, *p_exposure, *p_shadows,
-		*p_smoothing, *p_radius, *p_skin_only, *p_sharpen;
+	gs_eparam_t *p_image, *p_texel, *p_ycocg_in, *p_exposure, *p_shadows, *p_smoothing, *p_radius, *p_skin_only,
+		*p_sharpen;
 
-	gs_texrender_t *history[2];
-	int cur;
-	bool history_valid;
-	uint32_t hist_cx, hist_cy;
-	uint64_t last_frame_ts;
+	struct myobs_denoise *dn;
+	bool denoise;
 
-	float temporal, motion_thr, exposure, shadows, smoothing, radius, sharpen;
+	float exposure, shadows, smoothing, radius, sharpen;
 	bool skin_only;
 };
 
@@ -63,9 +59,19 @@ static const char *enhance_get_name(void *unused)
 static void enhance_update(void *data, obs_data_t *settings)
 {
 	struct enhance_filter *f = data;
-	f->temporal = (float)obs_data_get_double(settings, S_DENOISE) / 100.0f * 0.9f;
-	/* sensitivity 0..100 -> threshold 0.12 .. 0.02 */
-	f->motion_thr = 0.12f - (float)obs_data_get_double(settings, S_MOTION) / 100.0f * 0.10f;
+	const float denoise = (float)obs_data_get_double(settings, S_DENOISE);
+	struct myobs_denoise_params p = {
+		.temporal = denoise,
+		.spatial = denoise * 0.4f,
+		.chroma = denoise,
+		.detail = 0.0f, /* Enhance has its own sharpening */
+		.motion = (float)obs_data_get_double(settings, S_MOTION),
+		.auto_noise = true,
+		.noise_level = 8.0f,
+	};
+	if (f->dn)
+		myobs_denoise_set(f->dn, &p);
+	f->denoise = denoise > 0.0f;
 	f->exposure = powf(2.0f, (float)obs_data_get_double(settings, S_EXPOSURE));
 	f->shadows = (float)obs_data_get_double(settings, S_SHADOWS) / 100.0f;
 	f->smoothing = (float)obs_data_get_double(settings, S_SMOOTHING) / 100.0f;
@@ -79,8 +85,7 @@ static void enhance_destroy(void *data)
 	struct enhance_filter *f = data;
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
-	gs_texrender_destroy(f->history[0]);
-	gs_texrender_destroy(f->history[1]);
+	myobs_denoise_destroy(f->dn);
 	obs_leave_graphics();
 	bfree(f);
 }
@@ -95,11 +100,8 @@ static void *enhance_create(obs_data_t *settings, obs_source_t *context)
 	if (f->effect) {
 		gs_effect_t *e = f->effect;
 		f->p_image = gs_effect_get_param_by_name(e, "image");
-		f->p_prev = gs_effect_get_param_by_name(e, "prev_image");
 		f->p_texel = gs_effect_get_param_by_name(e, "texel");
-		f->p_temporal = gs_effect_get_param_by_name(e, "temporal");
-		f->p_motion = gs_effect_get_param_by_name(e, "motion_thr");
-		f->p_have_prev = gs_effect_get_param_by_name(e, "have_prev");
+		f->p_ycocg_in = gs_effect_get_param_by_name(e, "ycocg_in");
 		f->p_exposure = gs_effect_get_param_by_name(e, "exposure");
 		f->p_shadows = gs_effect_get_param_by_name(e, "shadows");
 		f->p_smoothing = gs_effect_get_param_by_name(e, "smoothing");
@@ -107,12 +109,10 @@ static void *enhance_create(obs_data_t *settings, obs_source_t *context)
 		f->p_skin_only = gs_effect_get_param_by_name(e, "skin_only");
 		f->p_sharpen = gs_effect_get_param_by_name(e, "sharpen");
 	}
-	/* 16-bit float history so small differences do not get stuck on 8-bit rounding */
-	f->history[0] = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
-	f->history[1] = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
+	f->dn = myobs_denoise_create("myobs Webcam Enhance");
 	obs_leave_graphics();
 
-	if (!f->effect) {
+	if (!f->effect || !f->dn) {
 		enhance_destroy(f);
 		return NULL;
 	}
@@ -121,55 +121,12 @@ static void *enhance_create(obs_data_t *settings, obs_source_t *context)
 	return f;
 }
 
-static bool render_denoise(struct enhance_filter *f, uint32_t cx, uint32_t cy)
-{
-	if (!obs_source_process_filter_begin(f->context, GS_RGBA, OBS_NO_DIRECT_RENDERING))
-		return false;
-
-	const int next = f->cur ^ 1;
-	const bool have_prev = f->history_valid && f->hist_cx == cx && f->hist_cy == cy;
-	gs_texture_t *prev = have_prev ? gs_texrender_get_texture(f->history[f->cur]) : NULL;
-
-	gs_texrender_reset(f->history[next]);
-	if (!gs_texrender_begin(f->history[next], cx, cy)) {
-		obs_source_process_filter_tech_end(f->context, f->effect, cx, cy, "Denoise");
-		return false;
-	}
-
-	struct vec4 clear;
-	vec4_zero(&clear);
-	gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
-	gs_ortho(0.0f, (float)cx, 0.0f, (float)cy, -100.0f, 100.0f);
-
-	struct vec2 texel;
-	vec2_set(&texel, 1.0f / (float)cx, 1.0f / (float)cy);
-	gs_effect_set_texture(f->p_prev, prev);
-	gs_effect_set_vec2(f->p_texel, &texel);
-	gs_effect_set_float(f->p_temporal, f->temporal);
-	gs_effect_set_float(f->p_motion, f->motion_thr);
-	gs_effect_set_float(f->p_have_prev, prev ? 1.0f : 0.0f);
-
-	gs_blend_state_push();
-	gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
-	obs_source_process_filter_tech_end(f->context, f->effect, cx, cy, "Denoise");
-	gs_blend_state_pop();
-	gs_texrender_end(f->history[next]);
-
-	/* do not keep a reference to the old texture in the effect */
-	gs_effect_set_texture(f->p_prev, NULL);
-
-	f->cur = next;
-	f->history_valid = true;
-	f->hist_cx = cx;
-	f->hist_cy = cy;
-	return true;
-}
-
-static void set_enhance_params(struct enhance_filter *f, uint32_t cx, uint32_t cy)
+static void set_enhance_params(struct enhance_filter *f, uint32_t cx, uint32_t cy, bool ycocg)
 {
 	struct vec2 texel;
 	vec2_set(&texel, 1.0f / (float)cx, 1.0f / (float)cy);
 	gs_effect_set_vec2(f->p_texel, &texel);
+	gs_effect_set_float(f->p_ycocg_in, ycocg ? 1.0f : 0.0f);
 	gs_effect_set_float(f->p_exposure, f->exposure);
 	gs_effect_set_float(f->p_shadows, f->shadows);
 	gs_effect_set_float(f->p_smoothing, f->smoothing);
@@ -187,23 +144,23 @@ static void enhance_render(void *data, gs_effect_t *effect)
 	uint32_t cy = target ? obs_source_get_base_height(target) : 0;
 
 	if (!cx || !cy || myobs_source_is_hdr(f->context)) {
+		myobs_denoise_reset(f->dn);
 		obs_source_skip_video_filter(f->context);
 		return;
 	}
 
-	const bool denoise = f->temporal > 0.0f;
-	if (!denoise) {
+	if (!f->denoise) {
 		/* history is not updated: do not blend with a stale frame when turned on again */
-		f->history_valid = false;
+		myobs_denoise_reset(f->dn);
 		/* all off: the Enhance pass is an identity */
 		if (f->smoothing <= 0.0f && f->sharpen <= 0.0f && f->shadows <= 0.0f && f->exposure == 1.0f) {
 			obs_source_skip_video_filter(f->context);
 			return;
 		}
-		/* no denoise: the Denoise pass would only copy the source, enhance it directly */
+		/* no denoise: enhance the source directly */
 		if (!obs_source_process_filter_begin(f->context, GS_RGBA, OBS_NO_DIRECT_RENDERING))
 			return;
-		set_enhance_params(f, cx, cy);
+		set_enhance_params(f, cx, cy, false);
 		gs_blend_state_push();
 		gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 		obs_source_process_filter_tech_end(f->context, f->effect, cx, cy, "Enhance");
@@ -211,26 +168,21 @@ static void enhance_render(void *data, gs_effect_t *effect)
 		return;
 	}
 
-	const uint64_t ts = obs_get_video_frame_time();
-	const bool same_frame = ts == f->last_frame_ts && f->history_valid && f->hist_cx == cx && f->hist_cy == cy;
-	if (!same_frame) {
-		if (!render_denoise(f, cx, cy))
-			return;
-		f->last_frame_ts = ts;
-	}
-
-	gs_texture_t *tex = gs_texrender_get_texture(f->history[f->cur]);
+	if (!myobs_denoise_process(f->dn, f->context, cx, cy))
+		return;
+	gs_texture_t *tex = myobs_denoise_texture(f->dn);
 	if (!tex)
 		return;
 
 	gs_effect_set_texture(f->p_image, tex);
-	set_enhance_params(f, cx, cy);
+	set_enhance_params(f, cx, cy, true);
 
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 	while (gs_effect_loop(f->effect, "Enhance"))
 		gs_draw_sprite(tex, 0, cx, cy);
 	gs_blend_state_pop();
+	gs_effect_set_texture(f->p_image, NULL);
 }
 
 static bool preset_modified(obs_properties_t *props, obs_property_t *p, obs_data_t *settings)

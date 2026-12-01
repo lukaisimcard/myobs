@@ -1,0 +1,325 @@
+/*
+ * myobs Webcam Denoise
+ *
+ * Working colour space is YCoCg (x = luma, y/z = chroma), kept in RGBA16F
+ * textures so the recursive history does not band.
+ *
+ * Temporal  (source -> T): motion adaptive recursive blend with the previous
+ *           denoised frame (history). Motion is detected by comparing 3x3
+ *           weighted means of the current frame and the history against the
+ *           noise sigma, so noise is not mistaken for motion. Moving pixels
+ *           keep the current frame (no ghosting) and the history is clamped
+ *           to the 3x3 min/max of the current frame (no trails). Chroma gets a
+ *           stronger blend than luma. T.a packs alpha and the blend weight:
+ *           opaque pixels store 1 + weight, others their alpha.
+ * ChromaHalf (T -> C, half size): bilateral 5x5 on chroma of the 2x2 averaged
+ *           frame (covers 10x10 source pixels at a quarter of the cost).
+ * Spatial   (T + C -> D): 5x5 bilateral on luma with the range sigma set from
+ *           the residual noise left after the temporal blend (moving areas get
+ *           the full spatial strength), chroma from C except at real colour
+ *           edges. D is the next history.
+ * Final     (D -> screen): edge aware detail restore (cored unsharp on luma)
+ *           and YCoCg -> RGB.
+ * Estimate  (source -> 64x36): per cell mean Immerkaer noise operator on
+ *           Y, Co, Cg; the CPU takes a low percentile (flat cells).
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d prev_image;
+uniform texture2d chroma_image;
+
+uniform float2 texel;
+uniform float2 sigma;      /* noise sigma: x = luma, y = chroma (0..1 units) */
+uniform float2 temporal;   /* max history weight: x = luma, y = chroma */
+uniform float motion_lo;   /* normalized mean difference where motion starts */
+uniform float have_prev;
+uniform float spatial_k;   /* luma range sigma / residual noise sigma */
+uniform float chroma_k;    /* chroma range sigma / residual noise sigma */
+uniform float detail;      /* detail restore amount */
+uniform float ycocg_out;   /* Final: 1 = convert to RGB (always, kept for reuse) */
+
+sampler_state pt_sampler {
+	Filter   = Point;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+sampler_state lin_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float3 to_ycocg(float3 c)
+{
+	return float3(dot(c, float3(0.25, 0.5, 0.25)), dot(c, float3(0.5, 0.0, -0.5)),
+		      dot(c, float3(-0.25, 0.5, -0.25)));
+}
+
+float3 from_ycocg(float3 y)
+{
+	float t = y.x - y.z;
+	return float3(t + y.y, y.x + y.z, t - y.y);
+}
+
+float3 src_ycc(float2 uv)
+{
+	return to_ycocg(image.Sample(pt_sampler, uv).rgb);
+}
+
+/* ---------------------------------------------------------------- */
+
+float4 PSTemporal(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float4 c = image.Sample(pt_sampler, uv);
+	float3 cur = to_ycocg(c.rgb);
+	float opaque = c.a >= 0.996 ? 1.0 : 0.0;
+
+	if (have_prev < 0.5 || temporal.y <= 0.0)
+		return float4(cur, opaque > 0.5 ? 1.0 : c.a);
+
+	/* 3x3 neighbourhood: 1-2-1 weighted mean, min and max */
+	float3 s00 = src_ycc(uv + float2(-texel.x, -texel.y));
+	float3 s10 = src_ycc(uv + float2(0.0, -texel.y));
+	float3 s20 = src_ycc(uv + float2(texel.x, -texel.y));
+	float3 s01 = src_ycc(uv + float2(-texel.x, 0.0));
+	float3 s21 = src_ycc(uv + float2(texel.x, 0.0));
+	float3 s02 = src_ycc(uv + float2(-texel.x, texel.y));
+	float3 s12 = src_ycc(uv + float2(0.0, texel.y));
+	float3 s22 = src_ycc(uv + float2(texel.x, texel.y));
+
+	float3 m = (s00 + s20 + s02 + s22 + 2.0 * (s10 + s01 + s21 + s12) + 4.0 * cur) * (1.0 / 16.0);
+	float3 mn = min(min(min(s00, s10), min(s20, s01)), min(min(s21, s02), min(s12, min(s22, cur))));
+	float3 mx = max(max(max(s00, s10), max(s20, s01)), max(max(s21, s02), max(s12, max(s22, cur))));
+
+	/* same 1-2-1 weighting of the history from 4 bilinear taps */
+	float2 h = texel * 0.5;
+	float3 hm = (prev_image.Sample(lin_sampler, uv + float2(-h.x, -h.y)).rgb +
+		     prev_image.Sample(lin_sampler, uv + float2(h.x, -h.y)).rgb +
+		     prev_image.Sample(lin_sampler, uv + float2(-h.x, h.y)).rgb +
+		     prev_image.Sample(lin_sampler, uv + float2(h.x, h.y)).rgb) * 0.25;
+	float3 hist = prev_image.Sample(pt_sampler, uv).rgb;
+
+	/* the weighted mean of noise has 0.375 sigma; normalise the difference by it */
+	float3 d = abs(m - hm);
+	float dy = d.x / (0.375 * sigma.x);
+	float dc = max(d.y, d.z) / (0.375 * sigma.y);
+	float dn = max(dy, dc * 0.75);
+	float still = 1.0 - smoothstep(motion_lo, motion_lo * 2.0, dn);
+
+	/* neighbourhood clamp: the history can never leave the current 3x3 range */
+	float3 pad = float3(0.25 * sigma.x, 0.25 * sigma.y, 0.25 * sigma.y);
+	hist = clamp(hist, mn - pad, mx + pad);
+
+	float wy = temporal.x * still;
+	float wc = temporal.y * still;
+	float3 o = lerp(cur, hist, float3(wy, wc, wc));
+	return float4(o, opaque > 0.5 ? 1.0 + wy : c.a);
+}
+
+/* ---------------------------------------------------------------- */
+
+float conf_of(float a)
+{
+	return saturate(a - 1.0);
+}
+
+float residual(float s, float conf)
+{
+	/* steady state of a recursive blend with weight w: var * (1 - w) / (1 + w) */
+	return s * sqrt((1.0 - conf) / (1.0 + conf));
+}
+
+/* runs at half size: texel is the full size texel, image is T */
+float4 PSChromaHalf(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float4 c = image.Sample(lin_sampler, uv); /* 2x2 average */
+	float conf = conf_of(c.a);
+	float sc = max(residual(sigma.y, conf) * 0.5 * chroma_k, 0.0005);
+	float sy = max(residual(sigma.x, conf) * 0.5 * 2.0, 0.0005);
+	float inv_c = 0.5 / (sc * sc);
+	float inv_y = 0.5 / (sy * sy);
+
+	float2 csum = float2(0.0, 0.0);
+	float wsum = 0.0;
+	for (int y = -2; y <= 2; y++) {
+		for (int x = -2; x <= 2; x++) {
+			float2 o = float2((float)x, (float)y);
+			float3 s = image.Sample(lin_sampler, uv + o * texel * 2.0).rgb;
+			float2 dc = s.yz - c.yz;
+			float dl = s.x - c.x;
+			float w = exp(-dot(o, o) * 0.16 - dot(dc, dc) * inv_c - dl * dl * inv_y);
+			csum += s.yz * w;
+			wsum += w;
+		}
+	}
+	return float4(c.x, csum / wsum, c.a);
+}
+
+float4 PSSpatial(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float4 t = image.Sample(pt_sampler, uv);
+	float conf = conf_of(t.a);
+	float alpha = min(t.a, 1.0);
+	float3 o = t.rgb;
+
+	if (spatial_k > 0.0) {
+		float sr = max(residual(sigma.x, conf) * spatial_k, 0.0005);
+		float inv_r = 0.5 / (sr * sr);
+		float ysum = 0.0;
+		float wsum = 0.0;
+		for (int y = -2; y <= 2; y++) {
+			for (int x = -2; x <= 2; x++) {
+				float2 o2 = float2((float)x, (float)y);
+				float ys = image.Sample(pt_sampler, uv + o2 * texel).r;
+				float dl = ys - t.r;
+				float w = exp(-dot(o2, o2) * 0.22 - dl * dl * inv_r);
+				ysum += ys * w;
+				wsum += w;
+			}
+		}
+		o.x = ysum / wsum;
+	}
+
+	if (chroma_k > 0.0) {
+		float4 ch = chroma_image.Sample(lin_sampler, uv);
+		/* keep the full size chroma only at real colour or luma edges */
+		float sc = residual(sigma.y, conf) + 0.002;
+		float sy = residual(sigma.x, conf) + 0.002;
+		float2 dc = t.yz - ch.yz;
+		float edge = max(smoothstep(3.0, 6.0, length(dc) / sc), smoothstep(4.0, 8.0, abs(t.x - ch.x) / sy));
+		o.yz = lerp(ch.yz, t.yz, edge);
+	}
+	return float4(o, alpha);
+}
+
+/* ---------------------------------------------------------------- */
+
+float4 PSFinal(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float4 d = image.Sample(pt_sampler, uv);
+	float3 o = d.rgb;
+
+	if (detail > 0.0) {
+		float2 h = texel * 0.5;
+		float blur = (image.Sample(lin_sampler, uv + float2(-h.x, -h.y)).r +
+			      image.Sample(lin_sampler, uv + float2(h.x, -h.y)).r +
+			      image.Sample(lin_sampler, uv + float2(-h.x, h.y)).r +
+			      image.Sample(lin_sampler, uv + float2(h.x, h.y)).r) * 0.25;
+		float hp = o.x - blur;
+		/* coring: only structure clearly above the remaining noise is boosted */
+		float core = sigma.x * 0.35;
+		float a = abs(hp);
+		float boosted = sign(hp) * max(a - core, 0.0) * (a / (a + core + 0.0001));
+		o.x += detail * clamp(boosted, -0.08, 0.08);
+	}
+
+	float3 rgb = ycocg_out > 0.5 ? from_ycocg(o) : o;
+	return float4(saturate(rgb), d.a);
+}
+
+/* ---------------------------------------------------------------- */
+
+/* draws into a 64x36 target: each pixel summarises its cell of the source */
+uniform float2 cell; /* cell size in uv */
+
+float4 PSEstimate(VertData v_in) : TARGET
+{
+	float2 base = v_in.uv - cell * 0.5;
+	float3 acc = float3(0.0, 0.0, 0.0);
+	float lum = 0.0;
+	for (int j = 0; j < 8; j++) {
+		for (int i = 0; i < 8; i++) {
+			float2 p = base + cell * (float2((float)i, (float)j) + 0.5) / 8.0;
+			/* snap to a texel centre */
+			p = (floor(p / texel) + 0.5) * texel;
+			float3 c = src_ycc(p);
+			float3 e = src_ycc(p + float2(texel.x, 0.0)) + src_ycc(p - float2(texel.x, 0.0)) +
+				   src_ycc(p + float2(0.0, texel.y)) + src_ycc(p - float2(0.0, texel.y));
+			float3 k = src_ycc(p + texel) + src_ycc(p - texel) + src_ycc(p + float2(texel.x, -texel.y)) +
+				   src_ycc(p + float2(-texel.x, texel.y));
+			acc += abs(4.0 * c - 2.0 * e + k);
+			lum += c.x;
+		}
+	}
+	/* Immerkaer: sigma = sqrt(pi / 2) / 6 * mean |L| */
+	float3 s = acc * (1.2533141 / 6.0 / 64.0);
+	return float4(s.x, (s.y + s.z) * 0.5, lum / 64.0, 1.0);
+}
+
+float4 PSCopy(VertData v_in) : TARGET
+{
+	return image.Sample(pt_sampler, v_in.uv);
+}
+
+technique Temporal
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSTemporal(v_in);
+	}
+}
+
+technique ChromaHalf
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSChromaHalf(v_in);
+	}
+}
+
+technique Spatial
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSSpatial(v_in);
+	}
+}
+
+technique Final
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFinal(v_in);
+	}
+}
+
+technique Estimate
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSEstimate(v_in);
+	}
+}
+
+technique Copy
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSCopy(v_in);
+	}
+}
