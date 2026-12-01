@@ -6,8 +6,9 @@
 
 static void audio_cb(void *param, obs_source_t *source, const struct audio_data *audio, bool muted)
 {
-	UNUSED_PARAMETER(source);
 	struct kl_audio *a = param;
+	/* react to what the mixer lets through: the fader scales the signal (mute is handled below) */
+	const float fader = fmaxf(obs_source_get_volume(source), 0.0f);
 	const struct audio_output_info *aoi = audio_output_get_info(obs_get_audio());
 	const uint32_t frames = audio->frames;
 	if (!aoi || !frames)
@@ -26,7 +27,7 @@ static void audio_cb(void *param, obs_source_t *source, const struct audio_data 
 	for (uint32_t i = 0; i < frames; i++) {
 		float x = 0.0f;
 		if (!muted && ch0)
-			x = ch1 ? 0.5f * (ch0[i] + ch1[i]) : ch0[i];
+			x = (ch1 ? 0.5f * (ch0[i] + ch1[i]) : ch0[i]) * fader;
 		a->lp1 += lp * (x - a->lp1);
 		a->lp2 += lp * (a->lp1 - a->lp2);
 		const float h = hp * (a->hp_prev_out + x - a->hp_prev_in);

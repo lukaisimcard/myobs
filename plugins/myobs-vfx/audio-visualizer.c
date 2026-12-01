@@ -60,8 +60,9 @@ static const char *viz_get_name(void *u)
 
 static void viz_audio_cb(void *param, obs_source_t *source, const struct audio_data *audio, bool muted)
 {
-	UNUSED_PARAMETER(source);
 	struct viz_source *v = param;
+	/* show what the mixer lets through: the fader scales the signal (mute is handled below) */
+	const float fader = fmaxf(obs_source_get_volume(source), 0.0f);
 	const struct audio_output_info *aoi = audio_output_get_info(obs_get_audio());
 	const size_t channels = aoi ? get_audio_channels(aoi->speakers) : 2;
 
@@ -77,7 +78,7 @@ static void viz_audio_cb(void *param, obs_source_t *source, const struct audio_d
 				n++;
 			}
 			if (n)
-				s /= (float)n;
+				s *= fader / (float)n;
 		}
 		v->ring[v->ring_pos] = s;
 		v->ring_pos = (v->ring_pos + 1) % RING_SIZE;

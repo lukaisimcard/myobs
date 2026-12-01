@@ -72,6 +72,7 @@ struct vfx_audio {
 	float onset_pre, onset_peak;
 	float hp_prev_in, hp_prev_out; /* treble */
 	float rms[3];
+	float fader; /* mixer volume of the source (0 when muted), linear: scales every reaction */
 	struct vfx_audio_event events[VFX_AUDIO_MAX_EVENTS];
 	uint32_t ev_write;
 	uint64_t blk_sample;  /* first sample index of the current block */
@@ -89,7 +90,8 @@ struct vfx_audio {
 	/* per tick results */
 	int hits;            /* kicks that landed this frame */
 	bool refined;        /* the latest kick's strength was updated this frame */
-	float hit_strength;  /* strength of the latest kick (0..1) */
+	float hit_raw;       /* strength of the latest kick before the mixer volume */
+	float hit_strength;  /* strength of the latest kick (0..1), scaled by the mixer volume */
 	float hit_age;       /* seconds since it (on the audio clock, >= 0) */
 };
 

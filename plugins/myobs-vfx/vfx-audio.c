@@ -138,8 +138,13 @@ static void audio_cb(void *param, obs_source_t *source, const struct audio_data 
 	ts += (uint64_t)obs_source_get_sync_offset(source);
 
 	const float hp_t = 1.0f / (1.0f + 2.0f * (float)M_PI * TREBLE_HZ / sr);
+	/* mixer fader / mute: the analysis runs on the pre-fader signal (so the kick AGC stays stable),
+	 * the gate and every output are scaled by it, so turning the source down in the mixer weakens
+	 * the reaction and muting it stops it */
+	const float fader = muted ? 0.0f : fmaxf(obs_source_get_volume(source), 0.0f);
 
 	pthread_mutex_lock(&a->mutex);
+	a->fader = fader;
 	if (a->hop_n == UINT32_MAX) {
 		reset_analysis(a);
 		a->hop_n = 0;
@@ -182,7 +187,8 @@ static void audio_cb(void *param, obs_source_t *source, const struct audio_data 
 	const float hop_s = (float)HOP / sr;
 	const float agc_decay = expf(-hop_s / AGC_TAU_S);
 	const float stat_a = 1.0f - expf(-hop_s / 1.0f);
-	const float gate = powf(10.0f, (a->floor_db - a->gain_db) / 20.0f);
+	const float gate_raw = powf(10.0f, (a->floor_db - a->gain_db) / 20.0f);
+	const float gate = gate_raw / fmaxf(fader, 1e-6f); /* trigger gate on the post-fader level */
 	/* sensitivity 0..100% -> k of mean + k * stddev (6 .. 1.5) */
 	const float kk = 6.0f - 4.5f * vfx_clamp01(a->beat_sens);
 	const uint64_t refract = (uint64_t)(REFRACT_S * sr);
@@ -227,9 +233,9 @@ static void audio_cb(void *param, obs_source_t *source, const struct audio_data 
 		a->chist[pos] = a->cenv;
 		const float pre = HIST(a->hist, lag);
 		const bool decay = a->samples > a->agc_hold_until;
-		a->agc = fmaxf(decay ? a->agc * agc_decay : a->agc, gate * 2.0f);
+		a->agc = fmaxf(decay ? a->agc * agc_decay : a->agc, gate_raw * 2.0f);
 		a->cagc = fmaxf(decay ? a->cagc * agc_decay : a->cagc, 1e-4f);
-		a->lvl_agc = fmaxf(a->lvl_agc * agc_decay, fmaxf(a->lvl, gate * 2.0f));
+		a->lvl_agc = fmaxf(a->lvl_agc * agc_decay, fmaxf(a->lvl, gate_raw * 2.0f));
 
 		/* click register: the biggest recent jump of the click band that doubles it */
 		if (a->hops - a->clk_hop > chold)
@@ -361,6 +367,7 @@ static void attach(struct vfx_audio *a)
 	a->logged_first = false;
 	a->agc = a->lvl_agc = a->cagc = 0.0f;
 	a->agc_hold_until = 0;
+	a->fader = 1.0f;
 	a->ts_adjust = 0;
 	a->hops = a->clk_hop = 0;
 	a->provisional = false;
@@ -374,6 +381,7 @@ static void attach(struct vfx_audio *a)
 void vfx_audio_init(struct vfx_audio *a)
 {
 	memset(a, 0, sizeof(*a));
+	a->fader = 1.0f;
 	pthread_mutex_init(&a->mutex, NULL);
 	pthread_mutex_init(&a->src_mutex, NULL);
 }
@@ -512,8 +520,9 @@ bool vfx_audio_tick(struct vfx_audio *a, float seconds, float *value)
 	pthread_mutex_lock(&a->mutex);
 	const int react = a->react;
 	const int band = react == VFX_REACT_TREBLE ? VFX_AUDIO_TREBLE : VFX_AUDIO_FULL;
-	const float rms = a->rms[band];
-	const float bass = a->lvl / fmaxf(a->lvl_agc, 1e-6f);
+	const float fader = a->fader;
+	const float rms = a->rms[band] * fader;
+	const float bass = a->lvl / fmaxf(a->lvl_agc, 1e-6f) * fader;
 	const float gain = a->gain_db, floor_db = a->floor_db, smooth = fmaxf(a->smooth, 0.01f);
 	const int64_t sync = (int64_t)(a->sync_ms * 1e6f);
 	const int64_t arrive = a->arrive_ns;
@@ -526,7 +535,7 @@ bool vfx_audio_tick(struct vfx_audio *a, float seconds, float *value)
 			/* final strength of a kick already shown with its provisional strength */
 			a->ev_read++;
 			if (a->hit_ts && llabs((long long)(t - a->hit_ts)) < 2000000) {
-				a->hit_strength = e.strength;
+				a->hit_raw = e.strength;
 				/* strength 0 cancels a tentative kick that turned out not to be one */
 				a->peak = e.strength > 0.0f ? fmaxf(a->peak, e.strength) : 0.0f;
 				a->refined = true;
@@ -546,7 +555,7 @@ bool vfx_audio_tick(struct vfx_audio *a, float seconds, float *value)
 					    : 0.0f;
 		a->peak = fmaxf(e.strength, cur);
 		a->hit_ts = t;
-		a->hit_strength = e.strength;
+		a->hit_raw = e.strength;
 		a->hits++;
 		if (log_on)
 			blog(LOG_INFO,
@@ -556,8 +565,9 @@ bool vfx_audio_tick(struct vfx_audio *a, float seconds, float *value)
 	}
 	pthread_mutex_unlock(&a->mutex);
 
+	a->hit_strength = a->hit_raw * fader;
 	a->hit_age = a->hit_ts ? fmaxf((float)((int64_t)(now - a->hit_ts)) / 1e9f, 0.0f) : 1e6f;
-	const float kick = a->hit_ts ? kick_curve(a->peak, a->hit_age, smooth) : 0.0f;
+	const float kick = a->hit_ts ? kick_curve(a->peak, a->hit_age, smooth) * fader : 0.0f;
 
 	if (react == VFX_REACT_KICK) {
 		a->value = kick;
