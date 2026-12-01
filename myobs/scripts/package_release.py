@@ -1,7 +1,7 @@
 """Packages the RelWithDebInfo rundir as a portable myobs release zip + .sha256.
 
 python myobs/scripts/package_release.py 1.0.0
--> build_x64/release/myobs-1.0.0-windows-x64.zip (+ .sha256)
+-> build_x64/release/myobs-1.0.0-windows-x64-portable.zip (+ .sha256)
 
 Layout inside the zip (what MyobsUpdater copies over an install): bin/, core/, data/,
 obs-plugins/ (if present), portable_mode.txt. Never includes config/ (user settings, scenes),
@@ -14,7 +14,7 @@ rd = os.path.join(root, "build_x64", "rundir", "RelWithDebInfo")
 ver = sys.argv[1] if len(sys.argv) > 1 else "1.0.0"
 out_dir = os.path.join(root, "build_x64", "release")
 os.makedirs(out_dir, exist_ok=True)
-zpath = os.path.join(out_dir, f"myobs-{ver}-windows-x64.zip")
+zpath = os.path.join(out_dir, f"myobs-{ver}-windows-x64-portable.zip")
 
 SKIP_DIRS = {"config", "logs", "crashes", "myobs-backups", "profiler_data", "__pycache__"}
 SKIP_EXT = {".pdb", ".ilk", ".exp", ".lib"}
