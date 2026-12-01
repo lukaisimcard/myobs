@@ -184,6 +184,7 @@ void MyobsInit(OBSBasic *main)
 	InitThemeEditor(main); /* MyobsThemeEditor.cpp: Tools > Theme Editor..., Settings button */
 	Init3DPreviewNav(main); /* Myobs3DPreviewNav.cpp: Alt+drag 3D camera in the preview */
 	InitUpdater(main); /* MyobsUpdater.cpp: GitHub release updates, stock OBS updater off */
+	InitPluginChoice(main); /* MyobsPlugins.cpp: Tools > myobs Effects & Plugins... */
 	MyobsUiTest(main);
 }
 

@@ -78,6 +78,7 @@ bool GameModeEngaged(); /* a game is focused: skip UI-only work (meters, stats) 
 bool GameModeArmed();   /* Game Mode or its automatic mode is on */
 QString GameModeStatus();
 void ToggleGameMode(OBSBasic *main);
+void InitPluginChoice(OBSBasic *main); /* MyobsPlugins.cpp */
 void GameModeTest(const QString &arg);
 
 } // namespace myobs

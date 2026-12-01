@@ -473,9 +473,15 @@ static bool is_disabled_module(const char *name)
 	return false;
 }
 
+/* myobs: myobs-* core modules are optional effects the user can turn off */
+static bool is_optional_core_module(const char *name)
+{
+	return name && strncmp(name, "myobs-", 6) == 0;
+}
+
 bool obs_get_module_allow_disable(const char *name)
 {
-	return !is_core_module(name);
+	return !is_core_module(name) || is_optional_core_module(name);
 }
 
 static void load_all_callback(void *param, const struct obs_module_info2 *info)
@@ -499,7 +505,8 @@ static void load_all_callback(void *param, const struct obs_module_info2 *info)
 		return;
 	}
 
-	if (info->type != OBS_MODULE_TYPE_CORE && is_disabled_module(info->name)) {
+	if ((info->type != OBS_MODULE_TYPE_CORE || is_optional_core_module(info->name)) &&
+	    is_disabled_module(info->name)) {
 		obs_create_disabled_module(&disabled_module, info->bin_path, info->data_path, OBS_MODULE_DISABLED);
 		blog(LOG_WARNING, "Skipping module '%s', is disabled", info->name);
 		return;
