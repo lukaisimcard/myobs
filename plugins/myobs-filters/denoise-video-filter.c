@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <util/platform.h>
+#include <util/threading.h>
 #include <util/dstr.h>
 
 #define EST_W 64
@@ -44,6 +45,10 @@ struct myobs_denoise {
 	bool out_valid;
 	uint32_t cx, cy;
 	uint64_t last_frame_ts;
+	/* async sources: frames delivered (filter_video) and the count when the output was made */
+	volatile long async_frames;
+	long async_done;
+	bool async_seen;
 
 	/* settings */
 	struct myobs_denoise_params p;
@@ -163,6 +168,8 @@ void myobs_denoise_set(struct myobs_denoise *d, const struct myobs_denoise_param
 	d->motion_lo = 3.5f - clampf(p->motion, 0.0f, 100.0f) / 100.0f * 2.0f;
 	if (d->temporal_y <= 0.0f)
 		d->history_valid = false;
+	/* show the new settings even when the source is paused */
+	d->out_valid = false;
 }
 
 bool myobs_denoise_active(const struct myobs_denoise *d)
@@ -416,12 +423,27 @@ static void profile_collect(struct myobs_denoise *d, uint32_t cx, uint32_t cy)
 	}
 }
 
+void myobs_denoise_new_frame(struct myobs_denoise *d)
+{
+	os_atomic_inc_long(&d->async_frames);
+}
+
 bool myobs_denoise_process(struct myobs_denoise *d, obs_source_t *filter, uint32_t cx, uint32_t cy)
 {
 	const uint64_t ts = obs_get_video_frame_time();
 	const bool same_size = d->cx == cx && d->cy == cy;
 	if (ts == d->last_frame_ts && d->out_valid && same_size)
 		return true;
+	/* async source repeating its frame (30 fps camera, 60 fps canvas): blending the same noise again would
+	 * weaken the temporal filter, so the last result is shown again (and no GPU time is spent) */
+	const long frames = os_atomic_load_long(&d->async_frames);
+	if (frames)
+		d->async_seen = true;
+	if (d->async_seen && frames == d->async_done && d->out_valid && same_size) {
+		d->last_frame_ts = ts;
+		return true;
+	}
+	d->async_done = frames;
 
 	int slot = -1;
 	if (d->profile) {
@@ -589,6 +611,13 @@ static void denoise_render(void *data, gs_effect_t *effect)
 	gs_blend_state_pop();
 }
 
+static struct obs_source_frame *denoise_filter_video(void *data, struct obs_source_frame *frame)
+{
+	struct denoise_filter *f = data;
+	myobs_denoise_new_frame(f->dn);
+	return frame;
+}
+
 static bool strength_modified(obs_properties_t *props, obs_property_t *p, obs_data_t *settings)
 {
 	UNUSED_PARAMETER(props);
@@ -675,6 +704,7 @@ struct obs_source_info myobs_denoise_video_filter = {
 	.destroy = denoise_destroy,
 	.update = denoise_update,
 	.video_render = denoise_render,
+	.filter_video = denoise_filter_video,
 	.get_properties = denoise_properties,
 	.get_defaults = denoise_defaults,
 };

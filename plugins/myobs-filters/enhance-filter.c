@@ -185,6 +185,14 @@ static void enhance_render(void *data, gs_effect_t *effect)
 	gs_effect_set_texture(f->p_image, NULL);
 }
 
+/* async sources: tells the denoiser a new frame arrived (repeated frames are not blended again) */
+static struct obs_source_frame *enhance_filter_video(void *data, struct obs_source_frame *frame)
+{
+	struct enhance_filter *f = data;
+	myobs_denoise_new_frame(f->dn);
+	return frame;
+}
+
 static bool preset_modified(obs_properties_t *props, obs_property_t *p, obs_data_t *settings)
 {
 	UNUSED_PARAMETER(props);
@@ -270,6 +278,7 @@ struct obs_source_info myobs_enhance_filter = {
 	.destroy = enhance_destroy,
 	.update = enhance_update,
 	.video_render = enhance_render,
+	.filter_video = enhance_filter_video,
 	.get_properties = enhance_properties,
 	.get_defaults = enhance_defaults,
 };

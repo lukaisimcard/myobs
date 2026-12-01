@@ -23,9 +23,13 @@ bool myobs_denoise_active(const struct myobs_denoise *d);
 /* forget the history (next frame starts fresh) */
 void myobs_denoise_reset(struct myobs_denoise *d);
 
-/* Renders the filter's target through the denoiser once per video frame (later calls in the same
- * frame reuse the result). Returns false when nothing could be rendered. */
+/* Renders the filter's target through the denoiser once per new source frame. Later calls in the same
+ * video frame, and calls while an async source (webcam, media) repeats its last frame, reuse the result.
+ * Returns false when nothing could be rendered. */
 bool myobs_denoise_process(struct myobs_denoise *d, obs_source_t *filter, uint32_t cx, uint32_t cy);
+/* Call from the filter's filter_video callback: an async source delivered a new frame. Once called, the
+ * history only advances on new frames (a 30 fps webcam on a 60 fps canvas is denoised once per frame). */
+void myobs_denoise_new_frame(struct myobs_denoise *d);
 /* Denoised frame in YCoCg (x = luma, yz = chroma), premultiplied alpha in a. */
 gs_texture_t *myobs_denoise_texture(struct myobs_denoise *d);
 /* Draws the denoised frame (detail restore, YCoCg -> RGB) to the current target. */
