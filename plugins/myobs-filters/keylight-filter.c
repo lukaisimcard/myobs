@@ -845,6 +845,16 @@ static void set_params(struct keylight_filter *f, uint32_t cx, uint32_t cy)
 	gs_effect_set_float(f->p_use_normals, f->u_normals ? 1.0f : 0.0f);
 	gs_effect_set_float(f->p_show, f->show ? 1.0f : 0.0f);
 	gs_effect_set_float(f->p_time, (float)fmod(f->frozen ? f->frozen_t : f->t, 10000.0));
+
+	/* D3D11 refuses the whole draw (source goes invisible) if any non texture uniform was
+	 * never set, so the lowtex texel sizes are set here too, even in the single pass path */
+	const uint32_t lw = (cx + 7) / 8, lh = (cy + 7) / 8;
+	const float detail = 0.6f + 2.4f * (1.0f - clampf(f->bump_detail, 0.0f, 1.0f));
+	struct vec2 lt;
+	vec2_set(&lt, detail / (float)lw, detail / (float)lh);
+	gs_effect_set_vec2(f->p_low_texel, &lt);
+	vec2_set(&lt, 3.0f / (float)lw, 3.0f / (float)lh);
+	gs_effect_set_vec2(f->p_rim_texel, &lt);
 }
 
 static void prof_begin(struct keylight_filter *f)
@@ -920,7 +930,8 @@ static void keylight_render(void *data, gs_effect_t *effect)
 	/* pass 1: the source frame into our own texture */
 	gs_texrender_reset(f->full);
 	if (!gs_texrender_begin(f->full, cx, cy)) {
-		obs_source_process_filter_end(f->context, f->effect, 0, 0);
+		/* pass through unchanged rather than drawing nothing */
+		obs_source_process_filter_tech_end(f->context, obs_get_base_effect(OBS_EFFECT_DEFAULT), cx, cy, "Draw");
 		return;
 	}
 	struct vec4 clear;
@@ -978,11 +989,6 @@ static void shade_passes(struct keylight_filter *f, gs_texture_t *tex, uint32_t 
 
 	/* pass 3: shading */
 	set_params(f, cx, cy);
-	const float detail = 0.6f + 2.4f * (1.0f - clampf(f->bump_detail, 0.0f, 1.0f));
-	vec2_set(&lt, detail / (float)lw, detail / (float)lh);
-	gs_effect_set_vec2(f->p_low_texel, &lt);
-	vec2_set(&lt, 3.0f / (float)lw, 3.0f / (float)lh);
-	gs_effect_set_vec2(f->p_rim_texel, &lt);
 	gs_effect_set_texture(f->p_image, tex);
 	gs_effect_set_texture(f->p_lowtex, f->u_normals ? gs_texrender_get_texture(f->low) : NULL);
 	gs_blend_state_push();
