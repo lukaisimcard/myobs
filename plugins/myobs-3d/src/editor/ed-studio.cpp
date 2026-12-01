@@ -37,6 +37,8 @@ static std::vector<QPointer<StudioWindow>> g_windows;
 
 /* ------------------------------------------------------------------ window */
 
+void AddImportOptionsMenu(QMenu *m); /* ed-editor.cpp: Import Cameras / Set Imported Camera Active */
+
 static QString settingsPath()
 {
 	char *p = obs_module_config_path("studio.ini");
@@ -244,6 +246,7 @@ void StudioWindow::buildMenus()
 	file->addAction("Save As...", QKeySequence("Ctrl+Shift+S"), this, [this]() { fileSave(true); });
 	file->addSeparator();
 	file->addAction(T("Studio.ImportModel"), this, [this]() { ed_->importModelDialog(this); });
+	AddImportOptionsMenu(file);
 	file->addSeparator();
 	file->addAction("Close", QKeySequence("Ctrl+W"), this, &QWidget::close);
 
@@ -982,6 +985,7 @@ static void runTest(const std::string &dir)
 
 static QAction *g_toolsAction = nullptr;
 void CamNavTestHook(); /* ed-camnav-test.cpp */
+void GlbCamTestHook(); /* ed-glbcam-test.cpp */
 
 static void frontendEvent(enum obs_frontend_event event, void *)
 {
@@ -999,6 +1003,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 		}
 		MaterialsTestHook();
 		CamNavTestHook();
+		GlbCamTestHook();
 		const char *test = getenv("MYOBS_3D_STUDIO_TEST");
 		if (test && *test) {
 			std::string dir = test;

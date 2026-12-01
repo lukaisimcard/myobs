@@ -7,6 +7,13 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QInputDialog>
+#include <QSettings>
+#include <QTimer>
+#include "import/m3d-import.h"
+#include <atomic>
+#include <map>
+#include <memory>
+#include <thread>
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 #include <algorithm>
@@ -335,6 +342,89 @@ void Editor::addSourceMenu(QMenu *m)
 		m->addAction(T("Studio.NoSources"))->setEnabled(false);
 }
 
+/* ---- glTF cameras / lights of an imported model (parsed on a worker thread, added after the model
+ * is centered so the cameras ride along with the re-centering offset as children of the model) */
+struct ImportExtrasJob {
+	std::atomic<bool> done{false};
+	m3d_import_extras *x = nullptr;
+	~ImportExtrasJob() { m3d_import_extras_free(x); }
+};
+static std::map<m3d_id, std::shared_ptr<ImportExtrasJob>> g_extrasJobs;
+
+static const char *kImportCameras = "importCameras", *kImportCamActive = "importCameraActive";
+
+static QString ImportSettingsPath()
+{
+	char *p = obs_module_config_path("studio.ini");
+	QString s = QString::fromUtf8(p ? p : "studio.ini");
+	bfree(p);
+	return s;
+}
+
+static void ImportOptionsFromSettings(struct imp_options *o)
+{
+	m3d_import_get_default_options(o);
+	QSettings s(ImportSettingsPath(), QSettings::IniFormat);
+	o->import_cameras = s.value(kImportCameras, true).toBool();
+	o->set_camera_active = s.value(kImportCamActive, true).toBool();
+}
+
+/* "Import cameras" / "Set imported camera active" toggles (File menu, Add menu) */
+void AddImportOptionsMenu(QMenu *m)
+{
+	struct imp_options o;
+	ImportOptionsFromSettings(&o);
+	QMenu *sub = m->addMenu("Import Options");
+	QAction *cams = sub->addAction("Import Cameras");
+	cams->setCheckable(true);
+	cams->setChecked(o.import_cameras);
+	QAction *act = sub->addAction("Set Imported Camera Active");
+	act->setCheckable(true);
+	act->setChecked(o.set_camera_active);
+	QObject::connect(cams, &QAction::toggled, [](bool on) {
+		QSettings(ImportSettingsPath(), QSettings::IniFormat).setValue(kImportCameras, on);
+	});
+	QObject::connect(act, &QAction::toggled, [](bool on) {
+		QSettings(ImportSettingsPath(), QSettings::IniFormat).setValue(kImportCamActive, on);
+	});
+}
+
+static void StartImportExtras(m3d_id id, const char *path)
+{
+	auto job = std::make_shared<ImportExtrasJob>();
+	struct imp_options o;
+	ImportOptionsFromSettings(&o);
+	std::string p = path;
+	std::thread([job, p, o]() {
+		job->x = m3d_import_extras_load(p.c_str(), &o);
+		job->done = true;
+	}).detach();
+	g_extrasJobs[id] = job;
+}
+
+/* after centering: add the extras once parsed */
+static void ApplyImportExtras(Editor *ed, m3d_id id)
+{
+	auto it = g_extrasJobs.find(id);
+	if (it == g_extrasJobs.end())
+		return;
+	std::shared_ptr<ImportExtrasJob> job = it->second;
+	if (!job->done) {
+		QTimer::singleShot(50, ed, [ed, id]() { ApplyImportExtras(ed, id); });
+		return;
+	}
+	g_extrasJobs.erase(it);
+	Xf x;
+	if (!job->x || !ed->doc.local(id, x))
+		return; /* nothing to add, or the model was deleted meanwhile */
+	m3d_id cam = 0;
+	size_t n = m3d_import_extras_apply(job->x, ed->doc.scene(), id, &cam);
+	if (n) {
+		blog(LOG_INFO, "[myobs-3d studio] import: %zu camera/light node(s) added under the model", n);
+		ed->commit("Import Model", "import-center");
+	}
+}
+
 m3d_id Editor::importModel(const char *path)
 {
 	/* imports always land at the world origin: 3D cursor back to the center, model placed there and,
@@ -342,8 +432,10 @@ m3d_id Editor::importModel(const char *path)
 	 * far-away vertex coordinates) */
 	cursor = V3();
 	m3d_id id = placeNew(doc.addModel(path, 0), "Import Model");
-	if (id)
+	if (id) {
+		StartImportExtras(id, path);
 		centerWhenLoaded(id, 0);
+	}
 	return id;
 }
 
@@ -356,6 +448,8 @@ void Editor::centerWhenLoaded(m3d_id id, int tries)
 	if (!doc.bounds(id, mn, mx, true)) {
 		if (tries < 300) /* async load: retry for up to ~15 s, cheap check */
 			QTimer::singleShot(50, this, [this, id, tries]() { centerWhenLoaded(id, tries + 1); });
+		else
+			ApplyImportExtras(this, id);
 		return;
 	}
 	ImportModelMaterials(this, id); /* the model's materials join the shared library */
@@ -367,6 +461,7 @@ void Editor::centerWhenLoaded(m3d_id id, int tries)
 	}
 	if (viewport && selection.count(id))
 		viewport->frameSelected();
+	ApplyImportExtras(this, id); /* cameras are children: added after centering, they keep the framing */
 }
 
 void Editor::importModelDialog(QWidget *parent)
@@ -511,6 +606,7 @@ void Editor::populateAddMenu(QMenu *m, QWidget *parent)
 	QMenu *src = m->addMenu(T("Studio.AddLayer"));
 	addSourceMenu(src);
 	m->addAction(T("Studio.ImportModel"), this, [this, parent]() { importModelDialog(parent); });
+	AddImportOptionsMenu(m);
 	m->addSeparator();
 	QMenu *light = m->addMenu(T("Studio.Light"));
 	light->addAction(T("Studio.LightDir"), this, [this]() { addLight(M3D_LIGHT_DIRECTIONAL); });

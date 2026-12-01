@@ -775,3 +775,27 @@ bool imp_load_gltf(struct imp_ctx *ctx, const char *path)
 	imp_set_progress(ctx, "done", 1.0f);
 	return ok;
 }
+
+/* Cheap JSON-only parse: number of nodes carrying a camera / light, -1 on error. */
+int imp_gltf_count_extras(const char *path, int *num_cameras)
+{
+	cgltf_options opts = {0};
+	opts.memory.alloc_func = mem_alloc;
+	opts.memory.free_func = mem_free;
+	opts.file.read = file_read;
+	opts.file.release = file_release;
+	cgltf_data *d = NULL;
+	if (cgltf_parse_file(&opts, path, &d) != cgltf_result_success)
+		return -1;
+	int n = 0, cams = 0;
+	for (size_t i = 0; i < d->nodes_count; i++) {
+		if (d->nodes[i].camera)
+			cams++;
+		if (d->nodes[i].camera || d->nodes[i].light)
+			n++;
+	}
+	if (num_cameras)
+		*num_cameras = cams;
+	cgltf_free(d);
+	return n;
+}

@@ -35,9 +35,15 @@ struct imp_options {
 	bool flip_v;              /* OBJ: flip texture V (OBJ uses bottom-left origin), default true */
 	bool generate_tangents;   /* compute tangents when a normal map is used and TANGENT is missing */
 	bool load_textures;       /* decode images (false: only paths, for quick tests) */
+	bool import_cameras;      /* scene extras: glTF cameras become camera nodes, default true */
+	bool set_camera_active;   /* scene extras: first imported camera becomes the active camera when the
+				   * scene has none or the file has exactly one camera, default true */
 };
 
 void imp_options_default(struct imp_options *opt);
+
+/* glTF only, cheap JSON parse (no buffers): number of nodes carrying a camera or light, -1 on error. */
+int imp_gltf_count_extras(const char *path, int *num_cameras);
 
 /* ------------------------------------------------------------------ */
 /* textures                                                            */

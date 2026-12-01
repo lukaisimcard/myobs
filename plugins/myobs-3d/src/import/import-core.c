@@ -21,6 +21,8 @@ void imp_options_default(struct imp_options *opt)
 	opt->flip_v = true;
 	opt->generate_tangents = true;
 	opt->load_textures = true;
+	opt->import_cameras = true;
+	opt->set_camera_active = true;
 }
 
 char *imp_strdup(const char *s)

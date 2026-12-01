@@ -3,6 +3,7 @@
 #include "import/m3d-import.h"
 #include "import/import-internal.h"
 
+#include <obs.h>
 #include <util/threading.h>
 #include <util/platform.h>
 #include <string.h>
@@ -348,7 +349,7 @@ void m3d_import_job_destroy(m3d_import_job *job)
 /* ------------------------------------------------------------------ */
 /* cameras / lights as scene nodes                                     */
 
-static void world_to_transform(const float w[16], struct m3d_transform *t)
+static float world_to_transform(const float w[16], struct m3d_transform *t)
 {
 	float tr[3], q[4], sc[3];
 	imp_mat4_decompose(w, tr, q, sc);
@@ -359,9 +360,20 @@ static void world_to_transform(const float w[16], struct m3d_transform *t)
 	t->rot.z = q[2];
 	t->rot.w = q[3];
 	vec3_set(&t->scale, 1, 1, 1);
+	/* the import root's unit scale / scale to fit is baked into positions; distances (clip planes,
+	 * ortho size, light range) scale with it */
+	float s = (fabsf(sc[0]) + fabsf(sc[1]) + fabsf(sc[2])) / 3.0f;
+	return s > 1e-12f ? s : 1.0f;
 }
 
-size_t m3d_import_add_scene_extras(m3d_scene *scene, m3d_id parent, const char *path, const struct imp_options *opt)
+struct m3d_import_extras {
+	struct imp_scene *s;
+	struct imp_options opt;
+	int file_cameras;
+	char *path;
+};
+
+m3d_import_extras *m3d_import_extras_load(const char *path, const struct imp_options *opt)
 {
 	struct imp_options o;
 	if (opt)
@@ -369,17 +381,100 @@ size_t m3d_import_add_scene_extras(m3d_scene *scene, m3d_id parent, const char *
 	else
 		m3d_import_get_default_options(&o);
 	o.load_textures = false;
-	const char *ext = os_get_path_extension(path);
+	const char *ext = path ? os_get_path_extension(path) : NULL;
 	if (!ext || (astrcmpi(ext, ".gltf") && astrcmpi(ext, ".glb")))
-		return 0;
+		return NULL;
+	int cams = 0;
+	int n = imp_gltf_count_extras(path, &cams);
+	if (n <= 0)
+		return NULL; /* nothing to add: skip the full parse */
+	if (!o.import_cameras && n == cams)
+		return NULL;
 	char *err = NULL;
 	struct imp_scene *s = imp_load_file(path, &o, &err);
+	if (!s) {
+		blog(LOG_WARNING, "[myobs-3d import] %s: cameras/lights not imported: %s", path, err ? err : "?");
+		bfree(err);
+		return NULL;
+	}
 	bfree(err);
-	if (!s)
+	/* only the scene graph is needed */
+	for (size_t i = 0; i < s->num_meshes; i++)
+		for (size_t j = 0; j < s->meshes[i].num_prims; j++)
+			imp_prim_free(&s->meshes[i].prims[j]);
+	struct m3d_import_extras *x = bzalloc(sizeof(*x));
+	x->s = s;
+	x->opt = o;
+	x->file_cameras = cams;
+	x->path = bstrdup(path);
+	return x;
+}
+
+void m3d_import_extras_free(m3d_import_extras *x)
+{
+	if (!x)
+		return;
+	imp_scene_free(x->s);
+	bfree(x->path);
+	bfree(x);
+}
+
+static float output_aspect(void)
+{
+	struct obs_video_info ovi;
+	if (obs_get_video_info(&ovi) && ovi.base_width && ovi.base_height)
+		return (float)ovi.base_width / (float)ovi.base_height;
+	return 0;
+}
+
+static void apply_camera(const struct imp_camera *c, float scale, float out_aspect, struct m3d_camera_data *cd,
+			 const char *name)
+{
+	if (c->type == IMP_CAMERA_ORTHO) {
+		/* m3d ortho_size is the half height (glTF ymag); the width follows the output aspect */
+		cd->projection = M3D_PROJ_ORTHO;
+		cd->ortho_size = (c->ymag > 0 ? c->ymag : 1.0f) * scale;
+		if (out_aspect > 0 && c->xmag > 0 && c->ymag > 0 && c->xmag / c->ymag >= 1.0f &&
+		    fabsf(c->xmag / c->ymag - out_aspect) > 0.01f)
+			cd->ortho_size = c->xmag / out_aspect * scale; /* landscape: keep the width */
+	} else {
+		/* glTF yfov is vertical, like m3d fov. glTF aspectRatio is the aspect the camera was framed
+		 * for: Blender's default sensor fit (auto) keeps the horizontal FOV for landscape renders,
+		 * so when the output aspect differs keep the horizontal extent (portrait: the vertical). */
+		cd->projection = M3D_PROJ_PERSPECTIVE;
+		float yfov = c->yfov > 0 ? c->yfov : 0.8727f;
+		if (c->aspect >= 1.0f && out_aspect > 0 && fabsf(c->aspect - out_aspect) > 0.01f)
+			yfov = 2.0f * atanf(tanf(yfov * 0.5f) * c->aspect / out_aspect);
+		cd->fov = yfov * 57.29578f;
+		if (cd->fov < 1.0f)
+			cd->fov = 1.0f;
+		if (cd->fov > 170.0f)
+			cd->fov = 170.0f;
+	}
+	if (c->znear > 0)
+		cd->znear = c->znear * scale;
+	if (c->zfar > 0)
+		cd->zfar = c->zfar * scale;
+	blog(LOG_INFO, "[myobs-3d import] camera '%s': %s fov %.2f deg (yfov %.2f, aspect %.3f, output %.3f) ortho %.3f near %.3f far %.1f",
+	     name, cd->projection == M3D_PROJ_ORTHO ? "ortho" : "perspective", cd->fov, c->yfov * 57.29578f, c->aspect,
+	     out_aspect, cd->ortho_size, cd->znear, cd->zfar);
+}
+
+size_t m3d_import_extras_apply(m3d_import_extras *x, m3d_scene *scene, m3d_id parent, m3d_id *first_camera)
+{
+	if (first_camera)
+		*first_camera = 0;
+	if (!x || !scene)
 		return 0;
+	struct imp_scene *s = x->s;
 	float extent = fmaxf(s->bmax[0] - s->bmin[0], fmaxf(s->bmax[1] - s->bmin[1], s->bmax[2] - s->bmin[2]));
+	float out_aspect = output_aspect();
 	size_t added = 0;
+	m3d_id first_cam = 0;
 	m3d_scene_lock(scene);
+	m3d_id prev_active = scene->active_camera;
+	if (prev_active && !m3d_scene_get_node(scene, prev_active))
+		prev_active = 0;
 	for (size_t i = 0; i < s->num_nodes; i++) {
 		const struct imp_node *n = &s->nodes[i];
 		if (n->light != IMP_NONE && n->light < (int)s->num_lights) {
@@ -390,7 +485,7 @@ size_t m3d_import_add_scene_extras(m3d_scene *scene, m3d_id parent, const char *
 			m3d_id id = m3d_scene_add_light(scene, type, l->name && *l->name ? l->name : n->name, parent);
 			struct m3d_node *sn = m3d_scene_get_node(scene, id);
 			if (sn) {
-				world_to_transform(n->world, &sn->local);
+				float sc = world_to_transform(n->world, &sn->local);
 				vec3_set(&sn->light.color, l->color[0], l->color[1], l->color[2]);
 				/* glTF: lux (directional) / candela (point, spot); engine: plain multiplier */
 				float inten = l->intensity;
@@ -399,7 +494,7 @@ size_t m3d_import_add_scene_extras(m3d_scene *scene, m3d_id parent, const char *
 				else
 					inten = fminf(inten, 20.0f);
 				sn->light.intensity = inten;
-				sn->light.range = l->range > 0 ? l->range : fmaxf(10.0f, extent * 2.0f);
+				sn->light.range = l->range > 0 ? l->range * sc : fmaxf(10.0f, extent * 2.0f);
 				if (type == M3D_LIGHT_SPOT) {
 					sn->light.inner_cone = l->inner_cone * 57.29578f;
 					sn->light.outer_cone = l->outer_cone * 57.29578f;
@@ -408,33 +503,58 @@ size_t m3d_import_add_scene_extras(m3d_scene *scene, m3d_id parent, const char *
 				added++;
 			}
 		}
-		if (n->camera != IMP_NONE && n->camera < (int)s->num_cameras) {
+		if (x->opt.import_cameras && n->camera != IMP_NONE && n->camera < (int)s->num_cameras) {
 			const struct imp_camera *c = &s->cameras[n->camera];
-			m3d_id id = m3d_scene_add_camera(scene, c->name && *c->name ? c->name : n->name, parent);
+			/* the node name is what Blender shows in the outliner (camera data is "Camera.001") */
+			const char *name = n->name && *n->name ? n->name : c->name;
+			m3d_id id = m3d_scene_add_camera(scene, name, parent);
 			struct m3d_node *sn = m3d_scene_get_node(scene, id);
 			if (sn) {
-				world_to_transform(n->world, &sn->local);
-				if (c->type == IMP_CAMERA_ORTHO) {
-					sn->camera.projection = M3D_PROJ_ORTHO;
-					sn->camera.ortho_size = c->ymag;
-				} else {
-					sn->camera.projection = M3D_PROJ_PERSPECTIVE;
-					sn->camera.fov = c->yfov * 57.29578f;
-				}
-				if (c->znear > 0)
-					sn->camera.znear = c->znear;
-				if (c->zfar > 0)
-					sn->camera.zfar = c->zfar;
+				/* glTF and m3d cameras both look down local -Z with +Y up: no axis fix needed */
+				float sc = world_to_transform(n->world, &sn->local);
+				apply_camera(c, sc, out_aspect, &sn->camera, sn->name);
 				m3d_scene_changed(scene, M3D_CHANGE_NODE, id);
+				if (!first_cam)
+					first_cam = id;
 				added++;
 			}
 		}
 	}
+	/* m3d_scene_add_node activates the first camera of an empty scene; apply the import rule instead */
+	m3d_id want = prev_active;
+	if (first_cam && x->opt.set_camera_active && (!prev_active || x->file_cameras == 1))
+		want = first_cam;
+	if (scene->active_camera != want) {
+		scene->active_camera = want;
+		m3d_scene_changed(scene, M3D_CHANGE_ENV, 0);
+	}
 	if (added)
 		m3d_scene_changed(scene, M3D_CHANGE_STRUCTURE, 0);
 	m3d_scene_unlock(scene);
-	imp_scene_free(s);
+
+	/* camera animation: there is no node timeline in the scene graph yet */
+	for (size_t a = 0; a < s->num_animations; a++)
+		for (size_t ch = 0; ch < s->animations[a].num_channels; ch++) {
+			int ni = s->animations[a].channels[ch].node;
+			if (ni >= 0 && ni < (int)s->num_nodes && s->nodes[ni].camera != IMP_NONE && x->opt.import_cameras) {
+				blog(LOG_WARNING,
+				     "[myobs-3d import] %s: animation '%s' moves camera '%s'; camera animation is not imported (no scene timeline), the rest pose is used",
+				     x->path, s->animations[a].name ? s->animations[a].name : "", s->nodes[ni].name ? s->nodes[ni].name : "");
+				ch = s->animations[a].num_channels;
+				a = s->num_animations - 1;
+			}
+		}
+	if (first_camera)
+		*first_camera = first_cam;
 	return added;
+}
+
+size_t m3d_import_add_scene_extras(m3d_scene *scene, m3d_id parent, const char *path, const struct imp_options *opt)
+{
+	m3d_import_extras *x = m3d_import_extras_load(path, opt);
+	size_t n = m3d_import_extras_apply(x, scene, parent, NULL);
+	m3d_import_extras_free(x);
+	return n;
 }
 
 /* ------------------------------------------------------------------ */

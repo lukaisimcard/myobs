@@ -46,6 +46,18 @@ void m3d_import_job_destroy(m3d_import_job *job); /* cancels if running, joins *
  * Returns number of nodes added. Uses the same options as the asset so positions match. */
 size_t m3d_import_add_scene_extras(m3d_scene *scene, m3d_id parent, const char *path, const struct imp_options *opt);
 
+/* Same in two steps so the parse can run off the UI thread:
+ *  - load (any thread): NULL when the file is not glTF or has no cameras / lights (cheap JSON check,
+ *    so plain models cost almost nothing). Honours opt->import_cameras.
+ *  - apply (locks the scene): cameras / lights become children of parent with their world transform
+ *    relative to the import root baked (the asset's node hierarchy is not part of the scene graph),
+ *    so moving / re-centering the model node moves them along. The first camera becomes active per
+ *    opt->set_camera_active (scene had no camera, or the file has exactly one). */
+typedef struct m3d_import_extras m3d_import_extras;
+m3d_import_extras *m3d_import_extras_load(const char *path, const struct imp_options *opt);
+size_t m3d_import_extras_apply(m3d_import_extras *x, m3d_scene *scene, m3d_id parent, m3d_id *first_camera);
+void m3d_import_extras_free(m3d_import_extras *x);
+
 /* ---- animation ---- */
 typedef struct m3d_import_anim m3d_import_anim;
 /* Loads the animations of a glTF (NULL if it has none). Node indices match the asset loaded
