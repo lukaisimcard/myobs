@@ -1072,5 +1072,3 @@ extern "C" void m3d_editor_unload(void)
 	ed::CloseAllStudios();
 }
 
-/* MYOBS_3D_RAM_TEST hook (kept out of the source globs) */
-#include "ed-ram-test.inl"
