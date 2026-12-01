@@ -312,6 +312,7 @@ static void kind_defaults(struct m3d_node *n)
 		n->layer.alpha = true;
 		n->layer.opacity = 1.0f;
 		n->layer.cast_shadows = true;
+		n->layer.shadow_cutoff = 0.5f;
 		break;
 	case M3D_NODE_LIGHT:
 		n->light.type = M3D_LIGHT_POINT;

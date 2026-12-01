@@ -290,15 +290,21 @@ ShOut VSShadow(VertIn v)
 	return o;
 }
 
+// opaque casters: no texture fetch
 float4 PSShadow(ShOut i) : TARGET
 {
-	if (mat_par.z > 0.0) {
-		float a = base_color.a * mat_par2.w;
-		if (mat_par2.x > 0.5)
-			a *= base_tex.Sample(lin_wrap, i.uv).a;
-		if (a < mat_par.z)
-			discard;
-	}
+	return float4(i.cpos.z / i.cpos.w, 0.0, 0.0, 1.0);
+}
+
+// alpha tested casters (source layers with alpha, MASK/BLEND materials): silhouette shadows.
+// mat_par.z = shadow cutoff, uv_par.z > 0.5 = source layer (premultiplied, clamp, no back-side flip)
+float4 PSShadowClip(ShOut i) : TARGET
+{
+	float a = base_color.a; // layer opacity fades the color only, not the silhouette
+	if (mat_par2.x > 0.5)
+		a *= (uv_par.z > 0.5) ? base_tex.Sample(lin_clamp, i.uv).a : base_tex.Sample(lin_wrap, i.uv).a;
+	if (a < mat_par.z)
+		discard;
 	return float4(i.cpos.z / i.cpos.w, 0.0, 0.0, 1.0);
 }
 
@@ -503,6 +509,15 @@ technique Shadow
 	{
 		vertex_shader = VSShadow(v);
 		pixel_shader = PSShadow(i);
+	}
+}
+
+technique ShadowClip
+{
+	pass
+	{
+		vertex_shader = VSShadow(v);
+		pixel_shader = PSShadowClip(i);
 	}
 }
 

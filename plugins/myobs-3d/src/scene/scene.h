@@ -104,6 +104,7 @@ struct m3d_layer_data {
 	bool lit;        /* false = shows the source as is (default), true = shaded by the lights */
 	float opacity;   /* 0..1 */
 	bool cast_shadows;
+	float shadow_cutoff; /* alpha below this casts no shadow (with alpha on), default 0.5 */
 };
 
 struct m3d_light_data {

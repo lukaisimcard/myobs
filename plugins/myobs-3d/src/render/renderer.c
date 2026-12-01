@@ -365,6 +365,7 @@ struct rmat {
 	struct vec4 color;
 	gs_texture_t *tex, *ntex, *etex, *mrtex;
 	float metallic, rough, cutoff, unlit, nscale, opacity;
+	float shadow_cutoff; /* > 0: alpha tested (silhouette) shadow caster, 0: opaque fast path */
 	struct vec3 emissive;
 	bool blend, double_sided, premul, opaque_tex, layer_tech, receive, cast;
 };
@@ -461,6 +462,7 @@ static void resolve_node_material(struct rmat *o, const struct m3d_material *m, 
 	o->opacity = 1.0f;
 	vec3_mulf(&o->emissive, &m->emissive, m->emissive_strength);
 	o->blend = m->alpha_mode == M3D_ALPHA_BLEND;
+	o->shadow_cutoff = o->cutoff > 0.0f ? o->cutoff : (o->blend ? 0.5f : 0.0f);
 	o->double_sided = m->double_sided;
 }
 
@@ -492,6 +494,7 @@ static void resolve_asset_material(struct rmat *o, m3d_asset *a, int mi, bool no
 	o->opacity = 1.0f;
 	vec3_set(&o->emissive, m->emissive[0], m->emissive[1], m->emissive[2]);
 	o->blend = m->alpha_mode == M3D_ALPHA_BLEND;
+	o->shadow_cutoff = o->cutoff > 0.0f ? o->cutoff : (o->blend ? 0.5f : 0.0f);
 	o->double_sided = m->double_sided;
 }
 
@@ -583,7 +586,9 @@ static void add_layer_item(m3d_renderer *r, m3d_scene *s, struct m3d_node *n, co
 	m->layer_tech = !n->layer.lit;
 	m->cast = n->layer.cast_shadows;
 	m->receive = n->layer.lit;
-	m->cutoff = n->layer.alpha && m->opacity >= 0.999f ? 0.0f : 0.0f;
+	m->cutoff = 0.0f;
+	/* silhouette shadow from the source alpha (webcam with background removal, PNG cutouts) */
+	m->shadow_cutoff = n->layer.alpha ? m3d_clampf(n->layer.shadow_cutoff, 0.0f, 1.0f) : 0.0f;
 	it->depth = view_depth(v, &it->world);
 	it->id = n->id;
 }
@@ -845,13 +850,28 @@ static void render_shadow_maps(m3d_renderer *r, struct m3d_fx *fx, uint32_t size
 		gs_depth_function(GS_LESS);
 		gs_set_cull_mode(GS_NEITHER);
 		gs_enable_blending(false);
+		gs_technique_t *t_opaque = gs_effect_get_technique(fx->e, "Shadow");
+		gs_technique_t *t_clip = gs_effect_get_technique(fx->e, "ShadowClip");
 		for (size_t i = 0; i < r->items.num; i++) {
 			struct draw_item *it = &r->items.array[i];
 			if (!it->m.cast)
 				continue;
 			m3d_set_mat(fx->vp, &l->vp);
-			set_item_params(fx, it);
-			gs_technique_t *tech = gs_effect_get_technique(fx->e, "Shadow");
+			gs_technique_t *tech = t_opaque;
+			m3d_set_mat(fx->world, &it->world);
+			if (it->m.shadow_cutoff > 0.0f && t_clip) {
+				const struct rmat *m = &it->m;
+				struct vec4 p1, p2, uvp;
+				vec4_set(&p1, 0, 0, m->shadow_cutoff, 0);
+				vec4_set(&p2, m->tex ? 1.0f : 0.0f, 0, 0, m->opacity);
+				vec4_set(&uvp, 0, 0, m->premul ? 1.0f : 0.0f, 0);
+				gs_effect_set_vec4(fx->base_color, &m->color);
+				gs_effect_set_texture(fx->base_tex, m->tex);
+				gs_effect_set_vec4(fx->mat_par, &p1);
+				gs_effect_set_vec4(fx->mat_par2, &p2);
+				gs_effect_set_vec4(fx->uv_par, &uvp);
+				tech = t_clip;
+			}
 			gs_technique_begin(tech);
 			gs_technique_begin_pass(tech, 0);
 			draw_item(it);

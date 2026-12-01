@@ -120,6 +120,7 @@ static const std::unordered_map<std::string, const char *> &table()
 		{"Studio.Scale", "Scale"},
 		{"Studio.Segments", "Segments"},
 		{"Studio.SetActiveCamera", "Set as active camera"},
+		{"Studio.ShadowAlphaCutoff", "Shadow alpha cutoff"},
 		{"Studio.ShadowBias", "Bias"},
 		{"Studio.ShadowDistance", "Sun shadow distance"},
 		{"Studio.Shadows", "Shadows"},

@@ -10,7 +10,7 @@
  *   material: base_color {x,y,z,w}, base_tex, normal_tex, normal_scale, metallic, roughness,
  *           emissive {x,y,z}, emissive_strength, alpha_mode ("opaque"|"mask"|"blend"), alpha_cutoff,
  *           double_sided, unlit
- *   layer:  source, width, alpha, two_sided, billboard, curve, lit, opacity, cast_shadows
+ *   layer:  source, width, alpha, two_sided, billboard, curve, lit, opacity, cast_shadows, shadow_cutoff
  *   light:  light_type ("directional"|"point"|"spot"), color {x,y,z}, intensity, range, inner_cone,
  *           outer_cone, cast_shadows
  *   camera: projection ("perspective"|"ortho"), fov, ortho_size, znear, zfar, active (bool, get only)
@@ -145,6 +145,7 @@ static obs_data_t *node_save(m3d_scene *s, const struct m3d_node *n)
 		obs_data_set_bool(d, "lit", l->lit);
 		obs_data_set_double(d, "opacity", l->opacity);
 		obs_data_set_bool(d, "cast_shadows", l->cast_shadows);
+		obs_data_set_double(d, "shadow_cutoff", l->shadow_cutoff);
 		break;
 	}
 	case M3D_NODE_LIGHT: {
@@ -217,6 +218,7 @@ static void node_load(struct m3d_node *n, obs_data_t *d)
 		GETB(d, "lit", l->lit);
 		GETF(d, "opacity", l->opacity);
 		GETB(d, "cast_shadows", l->cast_shadows);
+		GETF(d, "shadow_cutoff", l->shadow_cutoff);
 		break;
 	}
 	case M3D_NODE_LIGHT: {

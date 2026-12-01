@@ -819,6 +819,7 @@ void PropertiesPanel::buildData(QVBoxLayout *l, const NodeInfo &n)
 		fb.check(T("Studio.Billboard"), "billboard");
 		fb.check(T("Studio.Lit"), "lit");
 		fb.check(T("Studio.CastShadows"), "cast_shadows");
+		fb.num(T("Studio.ShadowAlphaCutoff"), "shadow_cutoff", 0.01, 1, 0.05, 2);
 	} else if (n.kind == M3D_NODE_LIGHT) {
 		QFormLayout *f = group(l, "Studio.Light");
 		FormBuilder fb{this, ed_, f, false, n.id};
