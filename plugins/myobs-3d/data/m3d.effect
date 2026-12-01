@@ -35,7 +35,9 @@ uniform texture2d sh_tex0;
 uniform texture2d sh_tex1;
 uniform float4x4 sh_vp0;
 uniform float4x4 sh_vp1;
-uniform float4 sh_par; // x bias (depth units), y texel size, z pcf radius (0,1,2), w normal offset (world)
+// per shadow slot: x bias (depth units), y texel size, z pcf radius (0,1,2), w normal offset (world)
+uniform float4 sh_par0;
+uniform float4 sh_par1;
 
 // background / post
 uniform texture2d image;
@@ -100,24 +102,28 @@ float3 to_srgb(float3 c)
 	return pow(max(c, 0.0), 1.0 / 2.2);
 }
 
+// Shadow map texel = depth + 2 * k, k = 0..15 = (1 - caster strength) * 15 (0 = full shadow). Casters with
+// strength 1 store plain depth, so this costs nothing extra; the depth test uses the real Z buffer.
 float shadow_lookup(float idx, float3 wpos, float3 n)
 {
-	float3 p = wpos + n * sh_par.w;
+	float4 sp = (idx < 0.5) ? sh_par0 : sh_par1;
+	float3 p = wpos + n * sp.w;
 	float4 c = (idx < 0.5) ? mul(float4(p, 1.0), sh_vp0) : mul(float4(p, 1.0), sh_vp1);
 	float3 ndc = c.xyz / c.w;
 	float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 	if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || ndc.z >= 1.0)
 		return 1.0;
-	float z = ndc.z - sh_par.x;
+	float z = ndc.z - sp.x;
 	float lit = 0.0;
 	float cnt = 0.0;
-	int r = (int)sh_par.z;
+	int r = (int)sp.z;
 	for (int y = -2; y <= 2; y++) {
 		for (int x = -2; x <= 2; x++) {
 			if (abs(x) <= r && abs(y) <= r) {
-				float2 o = uv + float2(x, y) * sh_par.y;
+				float2 o = uv + float2(x, y) * sp.y;
 				float d = (idx < 0.5) ? sh_tex0.Sample(pt_clamp, o).r : sh_tex1.Sample(pt_clamp, o).r;
-				lit += (z <= d) ? 1.0 : 0.0;
+				float k = floor(d * 0.5);
+				lit += (z <= d - 2.0 * k) ? 1.0 : k * (1.0 / 15.0);
 				cnt += 1.0;
 			}
 		}
@@ -290,10 +296,10 @@ ShOut VSShadow(VertIn v)
 	return o;
 }
 
-// opaque casters: no texture fetch
+// opaque casters: no texture fetch (mat_par.w = 2 * k strength code, see shadow_lookup)
 float4 PSShadow(ShOut i) : TARGET
 {
-	return float4(i.cpos.z / i.cpos.w, 0.0, 0.0, 1.0);
+	return float4(i.cpos.z / i.cpos.w + mat_par.w, 0.0, 0.0, 1.0);
 }
 
 // alpha tested casters (source layers with alpha, MASK/BLEND materials): silhouette shadows.
@@ -305,7 +311,7 @@ float4 PSShadowClip(ShOut i) : TARGET
 		a *= (uv_par.z > 0.5) ? base_tex.Sample(lin_clamp, i.uv).a : base_tex.Sample(lin_wrap, i.uv).a;
 	if (a < mat_par.z)
 		discard;
-	return float4(i.cpos.z / i.cpos.w, 0.0, 0.0, 1.0);
+	return float4(i.cpos.z / i.cpos.w + mat_par.w, 0.0, 0.0, 1.0);
 }
 
 // full screen passes (OBS ortho via ViewProj)

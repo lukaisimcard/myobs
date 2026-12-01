@@ -92,6 +92,8 @@ struct m3d_mesh_data {
 	struct m3d_material material; /* primitives always use it */
 	bool cast_shadows;      /* true */
 	bool receive_shadows;   /* true */
+	float shadow_strength;  /* 0..1 darkness of the shadow this object casts, default 1 */
+	bool shadow_only;       /* casts shadows but is not drawn (output; the editor still shows it) */
 };
 
 struct m3d_layer_data {
@@ -105,6 +107,9 @@ struct m3d_layer_data {
 	float opacity;   /* 0..1 */
 	bool cast_shadows;
 	float shadow_cutoff; /* alpha below this casts no shadow (with alpha on), default 0.5 */
+	bool receive_shadows; /* lit layers only, default true */
+	float shadow_strength; /* 0..1, default 1 */
+	bool shadow_only;
 };
 
 struct m3d_light_data {
@@ -115,6 +120,9 @@ struct m3d_light_data {
 	float inner_cone;  /* spot: degrees (half angle) of full intensity, default 25 */
 	float outer_cone;  /* spot: degrees (half angle) where it reaches zero, default 35 */
 	bool cast_shadows; /* directional and spot only (point lights have no shadows) */
+	int shadow_softness;   /* -1 = scene default, 0 hard, 1 3x3, 2 5x5 */
+	int shadow_resolution; /* 0 = scene default, else 256..4096 */
+	float shadow_bias;     /* multiplier on the scene bias, default 1 */
 };
 
 struct m3d_camera_data {

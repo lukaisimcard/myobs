@@ -6,13 +6,14 @@
  *   visible, locked, pos {x,y,z}, rot {x,y,z,w} (quaternion), euler {x,y,z} (degrees, YXZ; applied by
  *   update only when "rot" is absent), scale {x,y,z}
  *   mesh:   primitive ("cube"|"sphere"|"plane"|"cylinder"|"cone"|"torus"|"asset"), asset_path, segments,
- *           material_override, cast_shadows, receive_shadows, material {...}
+ *           material_override, cast_shadows, receive_shadows, shadow_strength, shadow_only, material {...}
  *   material: base_color {x,y,z,w}, base_tex, normal_tex, normal_scale, metallic, roughness,
  *           emissive {x,y,z}, emissive_strength, alpha_mode ("opaque"|"mask"|"blend"), alpha_cutoff,
  *           double_sided, unlit
- *   layer:  source, width, alpha, two_sided, billboard, curve, lit, opacity, cast_shadows, shadow_cutoff
+ *   layer:  source, width, alpha, two_sided, billboard, curve, lit, opacity, cast_shadows, shadow_cutoff,
+ *           receive_shadows, shadow_strength, shadow_only
  *   light:  light_type ("directional"|"point"|"spot"), color {x,y,z}, intensity, range, inner_cone,
- *           outer_cone, cast_shadows
+ *           outer_cone, cast_shadows, shadow_softness (-1 scene), shadow_resolution (0 scene), shadow_bias (x)
  *   camera: projection ("perspective"|"ortho"), fov, ortho_size, znear, zfar, active (bool, get only)
  * Environment keys (m3d_env_get_settings / m3d_env_update):
  *   bg_mode ("color"|"gradient"|"source"|"none"), bg_color {x,y,z,w}, bg_color2, bg_source,
@@ -129,6 +130,8 @@ static obs_data_t *node_save(m3d_scene *s, const struct m3d_node *n)
 		obs_data_set_bool(d, "material_override", m->material_override);
 		obs_data_set_bool(d, "cast_shadows", m->cast_shadows);
 		obs_data_set_bool(d, "receive_shadows", m->receive_shadows);
+		obs_data_set_double(d, "shadow_strength", m->shadow_strength);
+		obs_data_set_bool(d, "shadow_only", m->shadow_only);
 		obs_data_t *md = material_save(&m->material);
 		obs_data_set_obj(d, "material", md);
 		obs_data_release(md);
@@ -146,6 +149,9 @@ static obs_data_t *node_save(m3d_scene *s, const struct m3d_node *n)
 		obs_data_set_double(d, "opacity", l->opacity);
 		obs_data_set_bool(d, "cast_shadows", l->cast_shadows);
 		obs_data_set_double(d, "shadow_cutoff", l->shadow_cutoff);
+		obs_data_set_bool(d, "receive_shadows", l->receive_shadows);
+		obs_data_set_double(d, "shadow_strength", l->shadow_strength);
+		obs_data_set_bool(d, "shadow_only", l->shadow_only);
 		break;
 	}
 	case M3D_NODE_LIGHT: {
@@ -157,6 +163,9 @@ static obs_data_t *node_save(m3d_scene *s, const struct m3d_node *n)
 		obs_data_set_double(d, "inner_cone", l->inner_cone);
 		obs_data_set_double(d, "outer_cone", l->outer_cone);
 		obs_data_set_bool(d, "cast_shadows", l->cast_shadows);
+		obs_data_set_int(d, "shadow_softness", l->shadow_softness);
+		obs_data_set_int(d, "shadow_resolution", l->shadow_resolution);
+		obs_data_set_double(d, "shadow_bias", l->shadow_bias);
 		break;
 	}
 	case M3D_NODE_CAMERA: {
@@ -200,6 +209,8 @@ static void node_load(struct m3d_node *n, obs_data_t *d)
 		GETB(d, "material_override", m->material_override);
 		GETB(d, "cast_shadows", m->cast_shadows);
 		GETB(d, "receive_shadows", m->receive_shadows);
+		GETF(d, "shadow_strength", m->shadow_strength);
+		GETB(d, "shadow_only", m->shadow_only);
 		obs_data_t *md = obs_data_get_obj(d, "material");
 		if (md) {
 			material_load(&m->material, md);
@@ -219,6 +230,9 @@ static void node_load(struct m3d_node *n, obs_data_t *d)
 		GETF(d, "opacity", l->opacity);
 		GETB(d, "cast_shadows", l->cast_shadows);
 		GETF(d, "shadow_cutoff", l->shadow_cutoff);
+		GETB(d, "receive_shadows", l->receive_shadows);
+		GETF(d, "shadow_strength", l->shadow_strength);
+		GETB(d, "shadow_only", l->shadow_only);
 		break;
 	}
 	case M3D_NODE_LIGHT: {
@@ -230,6 +244,9 @@ static void node_load(struct m3d_node *n, obs_data_t *d)
 		GETF(d, "inner_cone", l->inner_cone);
 		GETF(d, "outer_cone", l->outer_cone);
 		GETB(d, "cast_shadows", l->cast_shadows);
+		GETI(d, "shadow_softness", l->shadow_softness);
+		GETI(d, "shadow_resolution", l->shadow_resolution);
+		GETF(d, "shadow_bias", l->shadow_bias);
 		break;
 	}
 	case M3D_NODE_CAMERA: {

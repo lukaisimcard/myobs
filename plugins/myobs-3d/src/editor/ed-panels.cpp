@@ -807,6 +807,8 @@ void PropertiesPanel::buildData(QVBoxLayout *l, const NodeInfo &n)
 		}
 		fb.check(T("Studio.CastShadows"), "cast_shadows");
 		fb.check(T("Studio.ReceiveShadows"), "receive_shadows");
+		fb.num(T("Studio.ShadowStrength"), "shadow_strength", 0, 1, 0.05, 2);
+		fb.check(T("Studio.ShadowOnly"), "shadow_only");
 	} else if (n.kind == M3D_NODE_LAYER) {
 		QFormLayout *f = group(l, "Studio.Layer");
 		FormBuilder fb{this, ed_, f, false, n.id};
@@ -820,6 +822,9 @@ void PropertiesPanel::buildData(QVBoxLayout *l, const NodeInfo &n)
 		fb.check(T("Studio.Lit"), "lit");
 		fb.check(T("Studio.CastShadows"), "cast_shadows");
 		fb.num(T("Studio.ShadowAlphaCutoff"), "shadow_cutoff", 0.01, 1, 0.05, 2);
+		fb.check(T("Studio.ReceiveShadows"), "receive_shadows");
+		fb.num(T("Studio.ShadowStrength"), "shadow_strength", 0, 1, 0.05, 2);
+		fb.check(T("Studio.ShadowOnly"), "shadow_only");
 	} else if (n.kind == M3D_NODE_LIGHT) {
 		QFormLayout *f = group(l, "Studio.Light");
 		FormBuilder fb{this, ed_, f, false, n.id};
@@ -833,8 +838,14 @@ void PropertiesPanel::buildData(QVBoxLayout *l, const NodeInfo &n)
 			fb.num(T("Studio.InnerCone"), "inner_cone", 0, 89, 1, 1, "\u00B0");
 			fb.num(T("Studio.OuterCone"), "outer_cone", 0, 89, 1, 1, "\u00B0");
 		}
-		if (n.sub != M3D_LIGHT_POINT)
+		if (n.sub != M3D_LIGHT_POINT) {
 			fb.check(T("Studio.CastShadows"), "cast_shadows");
+			fb.intChoice(T("Studio.ShadowSoft"), "shadow_softness",
+				     {{-1, T("Studio.SceneDefault")}, {0, T("Studio.Hard")}, {1, "3x3"}, {2, "5x5"}});
+			fb.intChoice(T("Studio.ShadowSize"), "shadow_resolution",
+				     {{0, T("Studio.SceneDefault")}, {512, "512"}, {1024, "1024"}, {2048, "2048"}, {4096, "4096"}});
+			fb.num(T("Studio.ShadowBiasScale"), "shadow_bias", 0, 20, 0.1, 2);
+		}
 	} else if (n.kind == M3D_NODE_CAMERA) {
 		QFormLayout *f = group(l, "Studio.Camera");
 		FormBuilder fb{this, ed_, f, false, n.id};

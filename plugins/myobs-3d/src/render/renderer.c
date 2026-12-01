@@ -61,7 +61,8 @@ gs_effect_t *m3d_render_effect(void)
 		P(sh_tex1);
 		P(sh_vp0);
 		P(sh_vp1);
-		P(sh_par);
+		P(sh_par0);
+		P(sh_par1);
 		P(image);
 		P(bg_top);
 		P(bg_bottom);
@@ -366,8 +367,9 @@ struct rmat {
 	gs_texture_t *tex, *ntex, *etex, *mrtex;
 	float metallic, rough, cutoff, unlit, nscale, opacity;
 	float shadow_cutoff; /* > 0: alpha tested (silhouette) shadow caster, 0: opaque fast path */
+	float shadow_code;   /* 2 * k, k = round((1 - caster strength) * 15), added to the stored depth */
 	struct vec3 emissive;
-	bool blend, double_sided, premul, opaque_tex, layer_tech, receive, cast;
+	bool blend, double_sided, premul, opaque_tex, layer_tech, receive, cast, shadow_only;
 };
 
 struct draw_item {
@@ -387,6 +389,10 @@ struct light_item {
 	bool shadow;
 	float dist;
 	int shadow_index;
+	int pcf;       /* -1 = scene */
+	int res;       /* 0 = scene */
+	float bias;    /* multiplier */
+	uint32_t size; /* resolved shadow map size */
 	struct matrix4 vp;
 };
 
@@ -394,7 +400,7 @@ struct m3d_renderer {
 	gs_texrender_t *scene_tr; /* color + depth */
 	gs_texrender_t *post_tr;  /* FXAA / downsample output */
 	gs_texrender_t *shadow_tr[MAX_SHADOWS];
-	uint32_t shadow_size;
+	uint32_t shadow_size[MAX_SHADOWS];
 	DARRAY(struct draw_item) items;
 	DARRAY(struct draw_item *) order;
 	struct light_item lights[MAX_LIGHTS];
@@ -498,6 +504,12 @@ static void resolve_asset_material(struct rmat *o, m3d_asset *a, int mi, bool no
 	o->double_sided = m->double_sided;
 }
 
+/* caster strength 0..1 -> value added to the stored shadow depth (see shadow_lookup in m3d.effect) */
+static float shadow_code(float strength)
+{
+	return 2.0f * floorf((1.0f - m3d_clampf(strength, 0.0f, 1.0f)) * 15.0f + 0.5f);
+}
+
 static float view_depth(const struct m3d_view *v, const struct matrix4 *w)
 {
 	struct vec3 p, d;
@@ -545,6 +557,8 @@ static void add_mesh_items(m3d_renderer *r, struct m3d_node *n, const struct m3d
 				resolve_asset_material(&it->m, a, mesh->subs[s].material, r->quality.normal_maps);
 			it->m.cast = n->mesh.cast_shadows;
 			it->m.receive = n->mesh.receive_shadows;
+			it->m.shadow_code = shadow_code(n->mesh.shadow_strength);
+			it->m.shadow_only = n->mesh.shadow_only;
 			it->depth = depth;
 			it->id = n->id;
 		}
@@ -585,7 +599,9 @@ static void add_layer_item(m3d_renderer *r, m3d_scene *s, struct m3d_node *n, co
 	m->double_sided = n->layer.two_sided;
 	m->layer_tech = !n->layer.lit;
 	m->cast = n->layer.cast_shadows;
-	m->receive = n->layer.lit;
+	m->receive = n->layer.lit && n->layer.receive_shadows;
+	m->shadow_code = shadow_code(n->layer.shadow_strength);
+	m->shadow_only = n->layer.shadow_only;
 	m->cutoff = 0.0f;
 	/* silhouette shadow from the source alpha (webcam with background removal, PNG cutouts) */
 	m->shadow_cutoff = n->layer.alpha ? m3d_clampf(n->layer.shadow_cutoff, 0.0f, 1.0f) : 0.0f;
@@ -614,6 +630,9 @@ static void add_light(m3d_renderer *r, struct m3d_node *n, const struct m3d_view
 	l->shadow = n->light.cast_shadows && l->type != M3D_LIGHT_POINT;
 	l->dist = l->type == M3D_LIGHT_DIRECTIONAL ? -1.0f : vec3_dist(&l->pos, &v->eye);
 	l->shadow_index = -1;
+	l->pcf = n->light.shadow_softness;
+	l->res = n->light.shadow_resolution;
+	l->bias = n->light.shadow_bias > 0.0f ? n->light.shadow_bias : 0.0f;
 	(void)r;
 }
 
@@ -781,12 +800,23 @@ static void set_frame_params(m3d_renderer *r, struct m3d_fx *fx, const struct m3
 	}
 	gs_effect_set_texture(fx->sh_tex0, s0);
 	gs_effect_set_texture(fx->sh_tex1, s1);
-	float texel = r->shadow_size ? 1.0f / (float)r->shadow_size : 0.0f;
-	struct vec4 sp;
-	/* bias in NDC depth: shadow_bias texels worth, normal offset grows with the directional box size */
-	vec4_set(&sp, r->env.shadow_bias * 0.00015f, texel, (float)r->env.shadow_pcf,
-		 r->env.shadow_bias * r->env.shadow_distance * texel * 0.5f);
-	gs_effect_set_vec4(fx->sh_par, &sp);
+	/* per slot: bias in NDC depth (shadow_bias texels worth), texel, pcf, normal offset (grows with the
+	 * directional box size). Slots without a light still get a value (all uniforms must be set). */
+	struct vec4 sp[MAX_SHADOWS];
+	for (int i = 0; i < MAX_SHADOWS; i++)
+		vec4_set(&sp[i], 0, 0, 0, 0);
+	for (int i = 0; i < r->num_lights; i++) {
+		struct light_item *l = &r->lights[i];
+		if (l->shadow_index < 0 || l->shadow_index >= MAX_SHADOWS)
+			continue;
+		float texel = l->size ? 1.0f / (float)l->size : 0.0f;
+		float bias = r->env.shadow_bias * l->bias;
+		int pcf = l->pcf >= 0 ? (l->pcf > 2 ? 2 : l->pcf) : r->env.shadow_pcf;
+		vec4_set(&sp[l->shadow_index], bias * 0.00015f, texel, (float)pcf,
+			 bias * r->env.shadow_distance * texel * 0.5f);
+	}
+	gs_effect_set_vec4(fx->sh_par0, &sp[0]);
+	gs_effect_set_vec4(fx->sh_par1, &sp[1]);
 }
 
 static void set_item_params(struct m3d_fx *fx, const struct draw_item *it)
@@ -824,20 +854,19 @@ static void draw_item(const struct draw_item *it)
 	gs_draw(GS_TRIS, it->first, it->count);
 }
 
-static void render_shadow_maps(m3d_renderer *r, struct m3d_fx *fx, uint32_t size)
+static void render_shadow_maps(m3d_renderer *r, struct m3d_fx *fx)
 {
-	if (r->shadow_size != size) {
-		for (int i = 0; i < MAX_SHADOWS; i++) {
-			gs_texrender_destroy(r->shadow_tr[i]);
-			r->shadow_tr[i] = NULL;
-		}
-		r->shadow_size = size;
-	}
 	for (int li = 0; li < r->num_lights; li++) {
 		struct light_item *l = &r->lights[li];
 		if (l->shadow_index < 0)
 			continue;
 		int si = l->shadow_index;
+		uint32_t size = l->size;
+		if (r->shadow_tr[si] && r->shadow_size[si] != size) {
+			gs_texrender_destroy(r->shadow_tr[si]);
+			r->shadow_tr[si] = NULL;
+		}
+		r->shadow_size[si] = size;
 		if (!r->shadow_tr[si])
 			r->shadow_tr[si] = gs_texrender_create(GS_R32F, GS_Z32F);
 		gs_texrender_reset(r->shadow_tr[si]);
@@ -854,20 +883,21 @@ static void render_shadow_maps(m3d_renderer *r, struct m3d_fx *fx, uint32_t size
 		gs_technique_t *t_clip = gs_effect_get_technique(fx->e, "ShadowClip");
 		for (size_t i = 0; i < r->items.num; i++) {
 			struct draw_item *it = &r->items.array[i];
-			if (!it->m.cast)
+			if (!it->m.cast || it->m.shadow_code >= 30.0f) /* strength 0 casts nothing: skip */
 				continue;
 			m3d_set_mat(fx->vp, &l->vp);
 			gs_technique_t *tech = t_opaque;
 			m3d_set_mat(fx->world, &it->world);
+			struct vec4 p1;
+			vec4_set(&p1, 0, 0, it->m.shadow_cutoff, it->m.shadow_code);
+			gs_effect_set_vec4(fx->mat_par, &p1);
 			if (it->m.shadow_cutoff > 0.0f && t_clip) {
 				const struct rmat *m = &it->m;
-				struct vec4 p1, p2, uvp;
-				vec4_set(&p1, 0, 0, m->shadow_cutoff, 0);
+				struct vec4 p2, uvp;
 				vec4_set(&p2, m->tex ? 1.0f : 0.0f, 0, 0, m->opacity);
 				vec4_set(&uvp, 0, 0, m->premul ? 1.0f : 0.0f, 0);
 				gs_effect_set_vec4(fx->base_color, &m->color);
 				gs_effect_set_texture(fx->base_tex, m->tex);
-				gs_effect_set_vec4(fx->mat_par, &p1);
 				gs_effect_set_vec4(fx->mat_par2, &p2);
 				gs_effect_set_vec4(fx->uv_par, &uvp);
 				tech = t_clip;
@@ -990,7 +1020,8 @@ gs_texture_t *m3d_renderer_render(m3d_renderer *r, m3d_scene *s, const struct m3
 		l->shadow_index = -1;
 		if (shadows && l->shadow && ns < MAX_SHADOWS) {
 			l->shadow_index = ns++;
-			light_shadow_vp(l, v, &r->env, ssize);
+			l->size = l->res > 0 ? (uint32_t)(l->res < 256 ? 256 : (l->res > 4096 ? 4096 : l->res)) : ssize;
+			light_shadow_vp(l, v, &r->env, l->size);
 		}
 	}
 	r->stats.lights = (uint32_t)r->num_lights;
@@ -1002,7 +1033,7 @@ gs_texture_t *m3d_renderer_render(m3d_renderer *r, m3d_scene *s, const struct m3
 	enum gs_cull_mode old_cull = gs_get_cull_mode();
 
 	if (ns)
-		render_shadow_maps(r, fx, ssize);
+		render_shadow_maps(r, fx);
 
 	/* ---- main pass ---- */
 	bool ssaa = r->quality.aa == M3D_AA_SSAA2 && !(opts->flags & M3D_RENDER_NO_AA);
@@ -1026,16 +1057,18 @@ gs_texture_t *m3d_renderer_render(m3d_renderer *r, m3d_scene *s, const struct m3
 		gs_enable_depth_test(true);
 		gs_depth_function(GS_LESS);
 
-		/* split: opaque (and masked) first, then blended back to front */
+		/* split: opaque (and masked) first, then blended back to front. Shadow-only objects are drawn only in
+		 * the editor (so they stay selectable), never in the output. */
+		bool hide_shadow_only = !(opts->flags & M3D_RENDER_ICONS);
 		for (size_t i = 0; i < r->items.num; i++)
-			if (!r->items.array[i].m.blend) {
+			if (!r->items.array[i].m.blend && !(hide_shadow_only && r->items.array[i].m.shadow_only)) {
 				struct draw_item *p = &r->items.array[i];
 				da_push_back(r->order, &p);
 			}
 		size_t n_opaque = r->order.num;
 		qsort(r->order.array, n_opaque, sizeof(struct draw_item *), cmp_opaque);
 		for (size_t i = 0; i < r->items.num; i++)
-			if (r->items.array[i].m.blend) {
+			if (r->items.array[i].m.blend && !(hide_shadow_only && r->items.array[i].m.shadow_only)) {
 				struct draw_item *p = &r->items.array[i];
 				da_push_back(r->order, &p);
 			}

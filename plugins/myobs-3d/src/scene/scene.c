@@ -305,6 +305,7 @@ static void kind_defaults(struct m3d_node *n)
 		m3d_material_default(&n->mesh.material);
 		n->mesh.cast_shadows = true;
 		n->mesh.receive_shadows = true;
+		n->mesh.shadow_strength = 1.0f;
 		break;
 	case M3D_NODE_LAYER:
 		n->layer.width = 1.6f;
@@ -313,6 +314,8 @@ static void kind_defaults(struct m3d_node *n)
 		n->layer.opacity = 1.0f;
 		n->layer.cast_shadows = true;
 		n->layer.shadow_cutoff = 0.5f;
+		n->layer.receive_shadows = true;
+		n->layer.shadow_strength = 1.0f;
 		break;
 	case M3D_NODE_LIGHT:
 		n->light.type = M3D_LIGHT_POINT;
@@ -322,6 +325,8 @@ static void kind_defaults(struct m3d_node *n)
 		n->light.inner_cone = 25.0f;
 		n->light.outer_cone = 35.0f;
 		n->light.cast_shadows = true;
+		n->light.shadow_softness = -1;
+		n->light.shadow_bias = 1.0f;
 		break;
 	case M3D_NODE_CAMERA:
 		n->camera.projection = M3D_PROJ_PERSPECTIVE;
