@@ -10,7 +10,7 @@ root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 d = os.path.join(root, ".cache", "updtest")
 os.makedirs(d, exist_ok=True)
 ver = "9.9.9"
-zp = os.path.join(d, f"myobs-{ver}-windows-x64.zip")
+zp = os.path.join(d, f"myobs-{ver}-windows-x64-portable.zip")
 with zipfile.ZipFile(zp, "w") as z:
     z.writestr("bin/64bit/obs64.exe", b"fake exe")
     z.writestr("data/obs-studio/myobs-update-test.txt", "updated to 9.9.9\n")

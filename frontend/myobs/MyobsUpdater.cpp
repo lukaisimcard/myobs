@@ -55,6 +55,7 @@
 #include <functional>
 
 extern bool opt_disable_updater; /* obs-main.cpp: turns off the stock OBS updater */
+extern bool portable_mode;        /* obs-main.cpp: portable rundir (zip) or installed (setup.exe) */
 
 namespace myobs {
 
@@ -276,8 +277,9 @@ Fetch *StartFetch(QObject *ctx, const QString &url, const QString &outPath, bool
 struct Release {
 	QString version; /* without the v */
 	QString tag, name, notes, page;
-	QString zipUrl, shaUrl, zipName;
+	QString zipUrl, shaUrl, zipName; /* the asset for this install: portable zip or setup.exe */
 	qint64 zipSize = 0;
+	bool setup = false; /* installed myobs: run the setup.exe with /S after exit */
 };
 
 struct Updater {
@@ -367,8 +369,16 @@ bool ParseRelease(const QByteArray &json, Release &r, QString &err)
 	r.name = o.value("name").toString();
 	r.notes = o.value("body").toString();
 	r.page = o.value("html_url").toString();
-	r.zipName = QString("myobs-%1-windows-x64.zip").arg(r.version);
-	for (const QJsonValue &v : o.value("assets").toArray()) {
+#ifdef _WIN32
+	/* portable rundir: swap the files from the zip; installed: run the setup silently */
+	r.setup = !portable_mode;
+	r.zipName = QString(r.setup ? "myobs-%1-windows-x64-setup.exe" : "myobs-%1-windows-x64-portable.zip")
+			    .arg(r.version);
+#else
+	/* macOS / Linux: notify only, Update now opens the release page */
+	r.zipName.clear();
+#endif
+	for (const QJsonValue &v : r.zipName.isEmpty() ? QJsonArray() : o.value("assets").toArray()) {
 		QJsonObject a = v.toObject();
 		QString n = a.value("name").toString();
 		if (n.compare(r.zipName, Qt::CaseInsensitive) == 0) {
@@ -522,7 +532,7 @@ bool InstallWritable(const QString &dir)
 	return true;
 }
 
-QString WriteScript(const QString &stageRoot, const QString &cleanup, bool relaunch)
+QString WriteScript(const QString &stageRoot, const QString &cleanup, bool relaunch, bool setup)
 {
 	const QString install = InstallDir();
 	const QString log = QDir(UpdateDir()).filePath("update-log.txt");
@@ -531,7 +541,7 @@ QString WriteScript(const QString &stageRoot, const QString &cleanup, bool relau
 	s += "# myobs updater: waits for myobs to exit, copies the new files, keeps config\\\n";
 	s += "$ErrorActionPreference = 'Continue'\n";
 	s += QString("$waitPid = %1\n").arg(QCoreApplication::applicationPid());
-	s += "$stage = " + PsQuote(stageRoot) + "\n";
+	s += (setup ? "$setup = " : "$stage = ") + PsQuote(stageRoot) + "\n";
 	s += "$install = " + PsQuote(install) + "\n";
 	s += "$cleanup = " + PsQuote(cleanup) + "\n";
 	s += "$log = " + PsQuote(log) + "\n";
@@ -539,13 +549,21 @@ QString WriteScript(const QString &stageRoot, const QString &cleanup, bool relau
 	s += "\"myobs update to " + u->rel.version + " $(Get-Date)\" | Out-File -FilePath $log -Encoding utf8\n";
 	s += "while (Get-Process -Id $waitPid -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }\n";
 	s += "Start-Sleep -Seconds 1\n";
-	s += "robocopy $stage $install /E /XD (Join-Path $stage 'config') /R:10 /W:1 /NP /NJH /NDL | "
-	     "Out-File -FilePath $log -Append -Encoding utf8\n";
-	s += "$rc = $LASTEXITCODE\n";
-	s += "\"robocopy exit $rc\" | Out-File -FilePath $log -Append -Encoding utf8\n";
-	s += "if ($rc -ge 8) {\n";
+	if (setup) {
+		/* installed myobs: the NSIS setup, silent; it asks for admin rights itself if needed */
+		s += "try { $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru; $rc = $p.ExitCode } "
+		     "catch { $rc = -1; $_ | Out-File -FilePath $log -Append -Encoding utf8 }\n";
+		s += "\"setup exit $rc\" | Out-File -FilePath $log -Append -Encoding utf8\n";
+		s += "if ($rc -ne 0) {\n";
+	} else {
+		s += "robocopy $stage $install /E /XD (Join-Path $stage 'config') /R:10 /W:1 /NP /NJH /NDL | "
+		     "Out-File -FilePath $log -Append -Encoding utf8\n";
+		s += "$rc = $LASTEXITCODE\n";
+		s += "\"robocopy exit $rc\" | Out-File -FilePath $log -Append -Encoding utf8\n";
+		s += "if ($rc -ge 8) {\n";
+	}
 	s += "  Add-Type -AssemblyName PresentationFramework\n";
-	s += "  [System.Windows.MessageBox]::Show(\"The myobs update could not copy its files (robocopy $rc).`n"
+	s += "  [System.Windows.MessageBox]::Show(\"The myobs update did not finish (code $rc).`n"
 	     "Log: $log\", 'myobs Update') | Out-Null\n";
 	s += "  exit 1\n}\n";
 	s += "Remove-Item -LiteralPath $cleanup -Recurse -Force -ErrorAction SilentlyContinue\n";
@@ -574,7 +592,7 @@ void Fail(const QString &why)
 	SetButtonsBusy(false);
 }
 
-void Ready(const QString &stageRoot, const QString &cleanup)
+void Ready(const QString &stageRoot, const QString &cleanup, bool setup)
 {
 	u->busy = false;
 	SetProgress(-1, -1);
@@ -592,7 +610,7 @@ void Ready(const QString &stageRoot, const QString &cleanup)
 	box.exec();
 	const bool restart = box.clickedButton() == now;
 
-	QString script = WriteScript(stageRoot, cleanup, restart);
+	QString script = WriteScript(stageRoot, cleanup, restart, setup);
 	if (script.isEmpty()) {
 		Fail(Tr("Myobs.Update.NoScript", "cannot write the update script"));
 		return;
@@ -640,7 +658,7 @@ void Extract(const QString &zip, const QString &work)
 			Fail(Tr("Myobs.Update.BadZip", "the download is not a myobs release (no bin\\64bit\\obs64.exe)"));
 			return;
 		}
-		Ready(root, work);
+		Ready(root, work, false);
 	};
 	if (QFileInfo::exists(tar)) {
 		p->setProgram(tar);
@@ -683,7 +701,10 @@ void DownloadZip(const QString &expectedSha)
 			}
 			blog(LOG_INFO, "[myobs] update downloaded %s sha256 %s%s", zip.toUtf8().constData(),
 			     sha.toUtf8().constData(), expectedSha.isEmpty() ? " (no .sha256 asset)" : " verified");
-			Extract(zip, work);
+			if (u->rel.setup)
+				Ready(zip, work, true);
+			else
+				Extract(zip, work);
 		},
 		[](qint64 now, qint64 total) { SetProgress(now, total); });
 }
@@ -693,10 +714,10 @@ void UpdateNow()
 	if (u->busy)
 		return;
 	if (u->rel.zipUrl.isEmpty()) {
-		/* no Windows zip on this release: open the release page instead */
+		/* macOS / Linux, or no asset for this install type: download from the release page */
 		if (!u->rel.page.isEmpty())
 			QDesktopServices::openUrl(QUrl(u->rel.page));
-		SetStatus(Tr("Myobs.Update.NoAsset", "This release has no Windows zip, opened the release page."));
+		SetStatus(Tr("Myobs.Update.OpenedPage", "Opened the release page: download and install the update from there."));
 		return;
 	}
 	if (OutputsActive()) {
@@ -704,7 +725,7 @@ void UpdateNow()
 		return;
 	}
 	const QString install = InstallDir();
-	if (!QFileInfo::exists(install + "/bin/64bit/obs64.exe") || !InstallWritable(install)) {
+	if (!u->rel.setup && (!QFileInfo::exists(install + "/bin/64bit/obs64.exe") || !InstallWritable(install))) {
 		SetStatus(Tr("Myobs.Update.NotWritable",
 			     "Cannot write to the myobs folder. Download the update from the release page."),
 			  true);
@@ -855,7 +876,7 @@ void ShowDialog(bool activate)
 	now->setDefault(true);
 	now->setProperty("class", "btn-primary");
 	if (r.zipUrl.isEmpty())
-		now->setToolTip(Tr("Myobs.Update.NoAssetTip", "No Windows zip on this release: opens the release page"));
+		now->setToolTip(Tr("Myobs.Update.NoAssetTip", "Opens the release page"));
 	else if (r.zipSize > 0)
 		now->setToolTip(HumanSize(r.zipSize));
 	row->addWidget(skip);

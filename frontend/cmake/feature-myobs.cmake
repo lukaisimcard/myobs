@@ -15,6 +15,7 @@ target_sources(
     myobs/MyobsCollectionData.cpp
     myobs/MyobsCommandPalette.cpp
     myobs/MyobsCompactStats.cpp
+    myobs/MyobsConfigDir.cpp
     myobs/MyobsControl.cpp
     myobs/MyobsControl.hpp
     myobs/MyobsDownstreamKeyer.cpp
