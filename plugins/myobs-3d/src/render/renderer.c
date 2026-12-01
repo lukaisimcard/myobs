@@ -1104,6 +1104,7 @@ gs_texture_t *m3d_renderer_render(m3d_renderer *r, m3d_scene *s, const struct m3
 		return NULL;
 	uint64_t t0 = os_gettime_ns();
 	m3d_render_collect_garbage();
+	m3d_asset_cache_trim();
 
 	/* GPU timer: read an old slot, then start this frame's */
 	for (int i = 0; i < 3; i++) {

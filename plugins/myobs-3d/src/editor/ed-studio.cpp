@@ -1012,6 +1012,7 @@ void CamNavTestHook(); /* ed-camnav-test.cpp */
 void GlbCamTestHook(); /* ed-glbcam-test.cpp */
 void FxTestHook();     /* ed-fx-test.cpp */
 void AnimTestHook();   /* ed-anim-test.cpp */
+void RamTestHook();    /* ed-ram-test.cpp */
 
 static void frontendEvent(enum obs_frontend_event event, void *)
 {
@@ -1032,6 +1033,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 		GlbCamTestHook();
 		FxTestHook();
 		AnimTestHook();
+		RamTestHook();
 		const char *test = getenv("MYOBS_3D_STUDIO_TEST");
 		if (test && *test) {
 			std::string dir = test;
@@ -1069,3 +1071,6 @@ extern "C" void m3d_editor_unload(void)
 	myobs3d_set_open_studio_cb(nullptr, nullptr);
 	ed::CloseAllStudios();
 }
+
+/* MYOBS_3D_RAM_TEST hook (kept out of the source globs) */
+#include "ed-ram-test.inl"

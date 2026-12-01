@@ -9,6 +9,9 @@
 #include <util/threading.h>
 #include <util/bmem.h>
 
+/* a cached model nobody uses is freed after this long (an undo / re-add within it does not reload) */
+#define M3D_ASSET_IDLE_NS (30ULL * 1000000000ULL)
+
 /* ---- loader registry ---- */
 
 struct loader {
@@ -449,6 +452,10 @@ static void decode_textures(m3d_asset *a)
 			os_unlink(file);
 			bfree(file);
 		}
+		/* the encoded bytes are only needed for this decode */
+		bfree(t->data);
+		t->data = NULL;
+		t->data_size = 0;
 		if (!px || !cx || !cy) {
 			bfree(px);
 			t->failed = true;
@@ -539,6 +546,15 @@ void m3d_asset_upload(m3d_asset *a)
 		t->tex = create_tex(t->width, t->height, fmt, t->rgba, t->mips, t->num_levels);
 		if (!t->tex)
 			t->failed = true;
+		/* libobs keeps its own copy of the levels (device rebuild) and nothing re-uploads an asset:
+		 * the decoded pixels and the CPU mip chain are not needed any more */
+		bfree(t->rgba);
+		bfree(t->mips);
+		t->rgba = NULL;
+		t->mips = NULL;
+		bfree(t->data);
+		t->data = NULL;
+		t->data_size = 0;
 	}
 	a->gpu_ready = true;
 }
@@ -549,6 +565,7 @@ struct cache_entry {
 	char *key;
 	m3d_asset *asset; /* NULL while loading */
 	bool loading;
+	uint64_t idle_since; /* ns: only the cache holds the asset since then (0 = in use) */
 };
 
 static pthread_mutex_t cache_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -576,6 +593,7 @@ m3d_asset *m3d_asset_cache_get(const char *path)
 	struct cache_entry *e = cache_find(path);
 	if (e && e->asset) {
 		m3d_asset *a = e->asset;
+		e->idle_since = 0;
 		m3d_asset_addref(a);
 		pthread_mutex_unlock(&cache_mutex);
 		return a;
@@ -588,13 +606,14 @@ m3d_asset *m3d_asset_cache_get(const char *path)
 	e = cache_find(path);
 	if (e && e->asset) { /* someone else finished first */
 		m3d_asset *other = e->asset;
+		e->idle_since = 0;
 		m3d_asset_addref(other);
 		pthread_mutex_unlock(&cache_mutex);
 		m3d_asset_release(a);
 		return other;
 	}
 	if (!e) {
-		struct cache_entry ne = {bstrdup(path), NULL, false};
+		struct cache_entry ne = {bstrdup(path), NULL, false, 0};
 		e = da_push_back_new(cache);
 		*e = ne;
 	}
@@ -623,6 +642,7 @@ m3d_asset *m3d_asset_cache_get_async(const char *path)
 	struct cache_entry *e = cache_find(path);
 	if (e && e->asset) {
 		m3d_asset *a = e->asset;
+		e->idle_since = 0;
 		m3d_asset_addref(a);
 		pthread_mutex_unlock(&cache_mutex);
 		return a;
@@ -659,6 +679,58 @@ m3d_asset *m3d_asset_cache_primitive(int prim, int segments)
 	m3d_asset_addref(a);
 	pthread_mutex_unlock(&cache_mutex);
 	return a;
+}
+
+void m3d_asset_cache_trim(void)
+{
+	static uint64_t last;
+	uint64_t now = os_gettime_ns();
+	if (now - last < 1000000000ULL)
+		return;
+	last = now;
+	m3d_asset_cache_trim_now(now);
+}
+
+size_t m3d_asset_cache_models(void)
+{
+	size_t n = 0;
+	pthread_mutex_lock(&cache_mutex);
+	for (size_t i = 0; i < cache.num; i++)
+		if (cache.array[i].asset && strncmp(cache.array[i].key, "prim:", 5) != 0)
+			n++;
+	pthread_mutex_unlock(&cache_mutex);
+	return n;
+}
+
+void m3d_asset_cache_trim_now(uint64_t now)
+{
+	m3d_asset *drop[16];
+	size_t n = 0;
+	pthread_mutex_lock(&cache_mutex);
+	for (size_t i = cache.num; i-- > 0 && n < 16;) {
+		struct cache_entry *e = &cache.array[i];
+		if (!e->asset || e->loading || strncmp(e->key, "prim:", 5) == 0)
+			continue;
+		/* every other reference is taken under cache_mutex (get) or from a live holder */
+		if (os_atomic_load_long(&e->asset->refs) > 1) {
+			e->idle_since = 0;
+			continue;
+		}
+		if (!e->idle_since) {
+			e->idle_since = now;
+			continue;
+		}
+		if (now < e->idle_since || now - e->idle_since < M3D_ASSET_IDLE_NS)
+			continue;
+		drop[n++] = e->asset;
+		bfree(e->key);
+		da_erase(cache, i);
+	}
+	pthread_mutex_unlock(&cache_mutex);
+	for (size_t i = 0; i < n; i++) {
+		blog(LOG_INFO, "[myobs-3d] unused model freed: %s", drop[i]->path ? drop[i]->path : "");
+		m3d_asset_release(drop[i]);
+	}
 }
 
 void m3d_asset_cache_invalidate(const char *path)

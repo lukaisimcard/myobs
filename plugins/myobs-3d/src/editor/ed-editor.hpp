@@ -31,9 +31,14 @@ namespace ed {
 
 class Editor;
 
-/* undo: JSON snapshots of the whole scene; edits with the same key within 800 ms coalesce */
+/* undo: JSON snapshots of the whole scene; edits with the same key within 800 ms coalesce.
+ * Snapshots are kept zlib-compressed (only the current one is also kept as text) and the stack is
+ * bounded by step count and by total compressed bytes (applied modifiers bake geometry into the JSON). */
 class Undo {
 public:
+	static constexpr size_t kMaxSteps = 200;
+	static constexpr size_t kMaxBytes = 64u << 20;
+
 	void reset(const std::string &state);
 	void push(const std::string &state, const std::string &label, const std::string &key = {});
 	bool canUndo() const { return pos_ > 0; }
@@ -44,9 +49,14 @@ public:
 	std::string redoLabel() const { return canRedo() ? labels_[pos_ + 1] : std::string(); }
 	int size() const { return (int)states_.size(); }
 	int pos() const { return pos_; }
+	size_t bytes() const { return bytes_; } /* compressed bytes held by the stack */
 
 private:
-	std::vector<std::string> states_, labels_;
+	const std::string *load(int i);
+	std::vector<QByteArray> states_; /* compressed */
+	std::vector<std::string> labels_;
+	std::string cur_; /* text of states_[pos_] */
+	size_t bytes_ = 0;
 	int pos_ = -1;
 	std::string lastKey_;
 	QElapsedTimer lastTime_;

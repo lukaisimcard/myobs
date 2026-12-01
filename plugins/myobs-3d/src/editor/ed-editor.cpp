@@ -23,9 +23,16 @@ namespace ed {
 
 /* ------------------------------------------------------------------ undo */
 
+static QByteArray pack(const std::string &s)
+{
+	return qCompress(reinterpret_cast<const uchar *>(s.data()), (qsizetype)s.size(), 1);
+}
+
 void Undo::reset(const std::string &state)
 {
-	states_.assign(1, state);
+	states_.assign(1, pack(state));
+	bytes_ = (size_t)states_[0].size();
+	cur_ = state;
 	labels_.assign(1, "Initial");
 	pos_ = 0;
 	lastKey_.clear();
@@ -33,27 +40,47 @@ void Undo::reset(const std::string &state)
 
 void Undo::push(const std::string &state, const std::string &label, const std::string &key)
 {
-	if (pos_ >= 0 && state == states_[pos_])
+	if (pos_ >= 0 && state == cur_)
 		return; /* nothing changed */
 	bool coalesce = !key.empty() && key == lastKey_ && lastTime_.isValid() && lastTime_.elapsed() < 800 &&
 			pos_ > 0 && pos_ + 1 == (int)states_.size();
+	QByteArray z = pack(state);
 	if (coalesce) {
-		states_[pos_] = state;
+		bytes_ -= (size_t)states_[pos_].size();
+		bytes_ += (size_t)z.size();
+		states_[pos_] = std::move(z);
 	} else {
+		for (size_t i = pos_ + 1; i < states_.size(); i++)
+			bytes_ -= (size_t)states_[i].size();
 		states_.resize(pos_ + 1);
 		labels_.resize(pos_ + 1);
-		states_.push_back(state);
+		bytes_ += (size_t)z.size();
+		states_.push_back(std::move(z));
 		labels_.push_back(label);
 		pos_++;
-		/* bound memory: keep the last 200 steps */
-		if (states_.size() > 200) {
-			states_.erase(states_.begin());
-			labels_.erase(labels_.begin());
-			pos_--;
+		/* bound memory: at most kMaxSteps steps and kMaxBytes, always keeping one undo step */
+		size_t drop = 0;
+		size_t total = bytes_;
+		while (states_.size() - drop > 2 && (int)drop < pos_ &&
+		       (states_.size() - drop > kMaxSteps || total > kMaxBytes))
+			total -= (size_t)states_[drop++].size();
+		if (drop) {
+			states_.erase(states_.begin(), states_.begin() + drop);
+			labels_.erase(labels_.begin(), labels_.begin() + drop);
+			pos_ -= (int)drop;
+			bytes_ = total;
 		}
 	}
+	cur_ = state;
 	lastKey_ = key;
 	lastTime_.restart();
+}
+
+const std::string *Undo::load(int i)
+{
+	QByteArray raw = qUncompress(states_[i]);
+	cur_.assign(raw.constData(), (size_t)raw.size());
+	return &cur_;
 }
 
 const std::string *Undo::undo()
@@ -61,7 +88,7 @@ const std::string *Undo::undo()
 	if (!canUndo())
 		return nullptr;
 	lastKey_.clear();
-	return &states_[--pos_];
+	return load(--pos_);
 }
 
 const std::string *Undo::redo()
@@ -69,7 +96,7 @@ const std::string *Undo::redo()
 	if (!canRedo())
 		return nullptr;
 	lastKey_.clear();
-	return &states_[++pos_];
+	return load(++pos_);
 }
 
 /* ------------------------------------------------------------------ editor */

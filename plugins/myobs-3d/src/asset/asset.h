@@ -153,6 +153,11 @@ gs_texture_t *m3d_texture_cache_get(const char *path);
 /* Drops a path from the cache so the next get reloads it (file changed). */
 void m3d_asset_cache_invalidate(const char *path);
 void m3d_asset_cache_free(void); /* module unload */
+/* Frees cached models that nothing has used for a while (rate limited, call often, e.g. each frame). */
+void m3d_asset_cache_trim(void);
+/* Same without the rate limit at the given os_gettime_ns() time (tests), and the number of cached models. */
+void m3d_asset_cache_trim_now(uint64_t now);
+size_t m3d_asset_cache_models(void);
 
 /* Graphics thread: creates vb/ib/textures once. */
 void m3d_asset_upload(m3d_asset *a);
