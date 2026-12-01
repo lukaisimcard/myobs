@@ -1,6 +1,7 @@
 /* myobs 3D Studio: Outliner (scene tree) and Properties panel. */
 #include "ed-editor.hpp"
 #include "ed-materials.hpp"
+#include "ed-modifiers.hpp"
 
 #include <QHeaderView>
 #include <QDropEvent>
@@ -784,6 +785,8 @@ void PropertiesPanel::buildObject(QVBoxLayout *l, const NodeInfo &n)
 		ed_->commit("Reset Transform");
 	});
 	t->addRow("", reset);
+	if (n.kind == M3D_NODE_MESH)
+		l->addWidget(CreateModifiersSection(ed_, id));
 }
 
 void PropertiesPanel::buildData(QVBoxLayout *l, const NodeInfo &n)

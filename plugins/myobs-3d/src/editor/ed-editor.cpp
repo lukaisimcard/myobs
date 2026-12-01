@@ -1,6 +1,7 @@
 /* myobs 3D Studio: undo stack, editor state and commands. */
 #include "ed-editor.hpp"
 #include "ed-materials.hpp"
+#include "scene/modifiers.h"
 
 #include <QMenu>
 #include <QFileDialog>
@@ -115,6 +116,11 @@ void Editor::refreshCache(bool force)
 		Lock l(s);
 		if (s->env.bg_mode == M3D_BG_SOURCE)
 			live = true;
+		for (size_t i = 0; i < s->nodes.num && !live; i++) { /* animated modifiers (Wave) */
+			struct m3d_node *mn = s->nodes.array[i];
+			if (mn->kind == M3D_NODE_MESH && mn->visible && m3d_modifiers_dynamic(&mn->mesh, true))
+				live = true;
+		}
 	}
 	live_ = live;
 	/* drop vanished ids from the selection */

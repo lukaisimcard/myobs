@@ -19,6 +19,8 @@ target_sources(
     src/scene/scene.c
     src/scene/scene-io.c
     src/scene/scene-materials.c
+    src/scene/modifiers.h
+    src/scene/modifiers.c
     src/scene/view.c
     src/scene/nav.c
     src/asset/asset.h

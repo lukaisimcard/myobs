@@ -1,6 +1,7 @@
 #include "scene.h"
 #include "m3d-math.h"
 #include "asset/asset.h"
+#include "modifiers.h"
 #include <util/bmem.h>
 #include <util/dstr.h>
 #include <stdio.h>
@@ -186,6 +187,7 @@ static void node_free(struct m3d_node *n)
 		bfree(n->mesh.asset_path);
 		m3d_material_free(&n->mesh.material);
 		da_free(n->mesh.mat_slots);
+		m3d_mesh_modifiers_free(&n->mesh);
 		break;
 	case M3D_NODE_LAYER:
 		bfree(n->layer.source);
@@ -539,6 +541,7 @@ static m3d_id dup_rec(m3d_scene *s, struct m3d_node *src, m3d_id parent, int ind
 		m3d_material_copy(&n->mesh.material, &src->mesh.material);
 		memset(&n->mesh.mat_slots, 0, sizeof(n->mesh.mat_slots));
 		da_copy(n->mesh.mat_slots, src->mesh.mat_slots);
+		m3d_mesh_modifiers_copy(&n->mesh, &src->mesh);
 		break;
 	case M3D_NODE_LAYER:
 		n->layer = src->layer;

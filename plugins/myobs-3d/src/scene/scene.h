@@ -103,6 +103,7 @@ struct m3d_mesh_data {
 	bool receive_shadows;   /* true */
 	float shadow_strength;  /* 0..1 darkness of the shadow this object casts, default 1 */
 	bool shadow_only;       /* casts shadows but is not drawn (output; the editor still shows it) */
+	DARRAY(struct m3d_modifier) modifiers; /* modifier stack, applied in order (modifiers.h) */
 };
 
 struct m3d_layer_data {

@@ -139,7 +139,7 @@ static bool pick_ray_view(m3d_scene *s, const struct vec3 *o, const struct vec3 
 		vec3_set(&nn, 0, 1, 0);
 		switch (n->kind) {
 		case M3D_NODE_MESH: {
-			m3d_asset *a = m3d_node_asset(n, true);
+			m3d_asset *a = m3d_node_geometry(s, n, m3d_node_asset(n, true), true, NULL);
 			if (!a)
 				break;
 			uint32_t count = a->num_nodes ? a->num_nodes : a->num_meshes;
@@ -233,7 +233,7 @@ static void bounds_rec(m3d_scene *s, struct m3d_node *n, bool recursive, struct 
 	struct vec3 a, b;
 	switch (n->kind) {
 	case M3D_NODE_MESH: {
-		m3d_asset *as = m3d_node_asset(n, true);
+		m3d_asset *as = m3d_node_geometry(s, n, m3d_node_asset(n, true), true, NULL);
 		if (as) {
 			m3d_aabb_xform(&a, &b, as->aabb_min, as->aabb_max, &n->world);
 			grow(mn, mx, &a, &b, any);

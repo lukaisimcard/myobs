@@ -329,6 +329,12 @@ static void src_update(void *data, obs_data_t *st)
 		if (d) {
 			m3d_scene_load(s->scene, d);
 			obs_data_release(d);
+			if (getenv("MYOBS3D_DEMO_RT")) { /* test hook: JSON save/load round trip of the loaded scene */
+				char *j = m3d_scene_to_json(s->scene);
+				blog(LOG_INFO, "[myobs-3d] rt json %s", j);
+				m3d_scene_from_json(s->scene, j);
+				bfree(j);
+			}
 			/* the scene JSON owns the environment: mirror it into the property keys */
 			env_to_settings(s->scene, st);
 			m3d_scene_unlock(s->scene);

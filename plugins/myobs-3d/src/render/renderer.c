@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "../scene/modifiers.h"
 #include <obs-module.h>
 #include <util/darray.h>
 #include <util/platform.h>
@@ -95,6 +96,9 @@ struct node_rt {
 	gs_indexbuffer_t *curve_ib;
 	uint32_t curve_indices;
 	float curve_val;
+	/* modifier stack result per mode (0 render, 1 viewport), geometry only */
+	m3d_asset *ev[2];
+	uint64_t ev_key[2];
 };
 
 static pthread_mutex_t garbage_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -103,6 +107,8 @@ static DARRAY(struct node_rt *) garbage;
 static void rt_destroy(struct node_rt *rt)
 {
 	m3d_asset_release(rt->asset);
+	m3d_asset_release(rt->ev[0]);
+	m3d_asset_release(rt->ev[1]);
 	bfree(rt->path);
 	bfree(rt->src_name);
 	obs_weak_source_release(rt->weak);
@@ -176,6 +182,39 @@ m3d_asset *m3d_node_asset(struct m3d_node *n, bool async)
 		rt->asset = m3d_asset_cache_primitive(prim, seg);
 	}
 	return rt->asset;
+}
+
+static void drop_asset(m3d_asset *a)
+{
+	if (!a)
+		return;
+	/* may still be in a draw list this frame: free it with the garbage */
+	struct node_rt *old = bzalloc(sizeof(*old));
+	old->asset = a;
+	pthread_mutex_lock(&garbage_mutex);
+	da_push_back(garbage, &old);
+	pthread_mutex_unlock(&garbage_mutex);
+}
+
+m3d_asset *m3d_node_geometry(m3d_scene *s, struct m3d_node *n, m3d_asset *base, bool viewport, bool *dynamic)
+{
+	if (dynamic)
+		*dynamic = false;
+	if (!base || n->kind != M3D_NODE_MESH || !m3d_modifiers_active(&n->mesh, viewport))
+		return base;
+	struct node_rt *rt = get_rt(n);
+	int slot = viewport ? 1 : 0;
+	bool dyn = m3d_modifiers_dynamic(&n->mesh, viewport);
+	if (dynamic)
+		*dynamic = dyn;
+	double t = dyn ? m3d_modifiers_time() : 0.0;
+	uint64_t key = m3d_modifiers_hash(s, n, base, viewport, t);
+	if (rt->ev_key[slot] == key && rt->ev[slot])
+		return rt->ev[slot];
+	drop_asset(rt->ev[slot]);
+	rt->ev[slot] = m3d_modifiers_evaluate(s, n, base, viewport, t, -1);
+	rt->ev_key[slot] = key;
+	return rt->ev[slot] ? rt->ev[slot] : base;
 }
 
 float m3d_layer_aspect(struct m3d_node *n)
@@ -411,6 +450,8 @@ struct m3d_renderer {
 	char *bg_source;
 	struct m3d_render_stats stats;
 	bool dynamic; /* last frame had live / still-loading content */
+	m3d_scene *mod_scene; /* this frame (collect only): modifier evaluation context */
+	bool mod_viewport;    /* editor viewport: modifiers use their viewport settings */
 	gs_timer_range_t *range[3];
 	gs_timer_t *timer[3];
 	bool pending[3];
@@ -548,21 +589,27 @@ static void add_mesh_items(m3d_renderer *r, struct m3d_node *n, const struct m3d
 		return;
 	}
 	m3d_asset_upload(a);
+	bool mod_dyn = false; /* g: modifier stack geometry (materials stay in a) */
+	m3d_asset *g = m3d_node_geometry(r->mod_scene, n, a, r->mod_viewport, &mod_dyn);
+	if (mod_dyn)
+		r->dynamic = true; /* animated modifier (Wave) */
+	if (g != a)
+		m3d_asset_upload(g);
 	struct rmat over;
 	bool use_over = n->mesh.primitive != M3D_PRIM_ASSET || n->mesh.material_override;
 	if (use_over)
 		resolve_node_material(&over, n->mesh.mat_rt ? n->mesh.mat_rt : &n->mesh.material, r->quality.normal_maps);
-	uint32_t count = a->num_nodes ? a->num_nodes : a->num_meshes;
+	uint32_t count = g->num_nodes ? g->num_nodes : g->num_meshes;
 	for (uint32_t k = 0; k < count; k++) {
-		int mi = a->num_nodes ? a->nodes[k].mesh : (int)k;
-		if (mi < 0 || (uint32_t)mi >= a->num_meshes)
+		int mi = g->num_nodes ? g->nodes[k].mesh : (int)k;
+		if (mi < 0 || (uint32_t)mi >= g->num_meshes)
 			continue;
-		struct m3d_mesh *mesh = &a->meshes[mi];
+		struct m3d_mesh *mesh = &g->meshes[mi];
 		if (!mesh->vb || !mesh->ib)
 			continue;
 		struct matrix4 w;
-		if (a->num_nodes)
-			matrix4_mul(&w, (struct matrix4 *)a->nodes[k].world, &n->world);
+		if (g->num_nodes)
+			matrix4_mul(&w, (struct matrix4 *)g->nodes[k].world, &n->world);
 		else
 			w = n->world;
 		float depth = view_depth(v, &w);
@@ -1014,6 +1061,8 @@ gs_texture_t *m3d_renderer_render(m3d_renderer *r, m3d_scene *s, const struct m3
 
 	r->stats.draw_calls = r->stats.triangles = r->stats.shadow_maps = 0;
 	r->dynamic = false;
+	r->mod_scene = s;
+	r->mod_viewport = (opts->flags & M3D_RENDER_SELECTION) != 0;
 	r->items.num = 0;
 	r->order.num = 0;
 

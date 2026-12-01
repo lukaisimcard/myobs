@@ -37,6 +37,9 @@ void m3d_layer_matrix(struct m3d_node *n, const struct m3d_view *v, struct matri
 
 /* mesh node -> asset (render/pick); returns borrowed pointer or NULL (still loading) */
 m3d_asset *m3d_node_asset(struct m3d_node *n, bool async);
+/* modifier stack result of a mesh node (cached, geometry only: submesh materials index into base).
+ * Returns base when the node has no active modifiers. Scene locked. viewport = editor settings. */
+m3d_asset *m3d_node_geometry(m3d_scene *s, struct m3d_node *n, m3d_asset *base, bool viewport, bool *dynamic);
 
 /* effect params cache */
 struct m3d_fx {

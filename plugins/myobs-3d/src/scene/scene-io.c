@@ -11,7 +11,7 @@
  *           emissive {x,y,z}, emissive_strength, alpha_mode ("opaque"|"mask"|"blend"), alpha_cutoff,
  *           double_sided, unlit (mesh "material" is the resolved one: library entry or inline)
  *           material_id (library entry, 0 = inline), material_slots [ids] (assets, per asset material),
- *           material_name (get only)
+ *           material_name (get only), modifiers [ {type, enabled, show_viewport, ...} ] (modifiers.c)
  *   layer:  source, width, alpha, two_sided, billboard, curve, lit, opacity, cast_shadows, shadow_cutoff,
  *           receive_shadows, shadow_strength, shadow_only
  *   light:  light_type ("directional"|"point"|"spot"), color {x,y,z}, intensity, range, inner_cone,
@@ -28,6 +28,7 @@
  */
 #include "scene.h"
 #include "m3d-math.h"
+#include "modifiers.h"
 #include <util/bmem.h>
 
 struct m3d_node *m3d_scene_new_node_internal(m3d_scene *s, int kind, const char *name, m3d_id id);
@@ -140,6 +141,9 @@ static obs_data_t *node_save(m3d_scene *s, const struct m3d_node *n)
 		obs_data_set_obj(d, "material", md);
 		obs_data_release(md);
 		m3d_mesh_materials_save(s, n, d);
+		obs_data_array_t *mods = m3d_mesh_modifiers_save(&n->mesh);
+		obs_data_set_array(d, "modifiers", mods);
+		obs_data_array_release(mods);
 		break;
 	}
 	case M3D_NODE_LAYER: {
@@ -222,6 +226,11 @@ static void node_load(struct m3d_node *n, obs_data_t *d)
 			obs_data_release(md);
 		}
 		m3d_mesh_materials_load(n, d);
+		if (HAS(d, "modifiers")) {
+			obs_data_array_t *mods = obs_data_get_array(d, "modifiers");
+			m3d_mesh_modifiers_load(&n->mesh, mods);
+			obs_data_array_release(mods);
+		}
 		break;
 	}
 	case M3D_NODE_LAYER: {
