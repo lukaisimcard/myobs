@@ -379,7 +379,7 @@ static void hk_reset(void *data, obs_hotkey_id id, obs_hotkey_t *hotkey, bool pr
 		((struct timer_source *)data)->req_reset = true;
 }
 
-static void *timer_create(obs_data_t *settings, obs_source_t *source)
+static void *timer_source_create(obs_data_t *settings, obs_source_t *source)
 {
 	struct timer_source *t = bzalloc(sizeof(*t));
 	t->self = source;
@@ -576,7 +576,7 @@ struct obs_source_info myobs_timer_source = {
 	.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB,
 	.icon_type = OBS_ICON_TYPE_TEXT,
 	.get_name = timer_get_name,
-	.create = timer_create,
+	.create = timer_source_create,
 	.destroy = timer_destroy,
 	.update = timer_update,
 	.get_defaults = timer_defaults,

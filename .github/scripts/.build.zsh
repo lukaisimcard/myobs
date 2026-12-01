@@ -226,6 +226,8 @@ build() {
 
       log_group "Building ${product_name}..."
       if (( debug )) cmake_build_args+=(--verbose)
+      # myobs: keep going after the first failure so CI reports every error at once
+      cmake_build_args+=(-- -k 0)
       ${cmake_bin} ${cmake_build_args}
 
       log_group "Installing ${product_name}..."
