@@ -45,6 +45,14 @@ if [ ! -x "$TOOLS/linuxdeploy-x86_64.AppImage" ]; then
   chmod +x "$TOOLS"/*.AppImage
 fi
 export PATH="$TOOLS:$PATH"
+# cmake --install clears RPATHs. Move the core libraries (libobs, libobs-opengl, frontend-api, scripting)
+# to usr/lib where linuxdeploy's $ORIGIN rpaths point. Plugins stay in lib/<triplet>/obs-modules,
+# where OBS looks for them relative to the executable.
+for so in "$APPDIR"/usr/lib/*-linux-gnu/lib*.so*; do
+  [ -e "$so" ] || [ -L "$so" ] || continue
+  mv "$so" "$APPDIR/usr/lib/"
+done
+export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export APPIMAGE_EXTRACT_AND_RUN=1
 QMAKE="$(command -v qmake6 || true)"
 [ -n "$QMAKE" ] || QMAKE="$(ls /usr/lib/qt6/bin/qmake /usr/lib/*/qt6/bin/qmake 2>/dev/null | head -1 || true)"
@@ -54,15 +62,18 @@ for p in libqwayland-generic.so libqwayland-egl.so; do
   if find /usr/lib -path "*qt6/plugins/platforms/$p" 2>/dev/null | grep -q .; then WAYLAND="${WAYLAND:+$WAYLAND;}$p"; fi
 done
 [ -z "$WAYLAND" ] || export EXTRA_PLATFORM_PLUGINS="$WAYLAND"
-export EXTRA_QT_MODULES="svg"
+# svg icon/image plugins (qt6-svg-plugins) only if installed, else the qt plugin aborts
+if find /usr/lib -path "*qt6/plugins/iconengines/libqsvgicon.so" 2>/dev/null | grep -q .; then export EXTRA_QT_MODULES="svg"; fi
 
-# libraries of plugins (dlopen'ed, so linuxdeploy cannot see them from the executable)
+# libraries of plugins (dlopen'ed, so linuxdeploy cannot see them from the executable).
+# CEF (obs-browser, libcef and its GL/Vulkan libs) keeps its own $ORIGIN rpath and is not touched.
 DEPS=()
 while IFS= read -r -d '' so; do DEPS+=(--deploy-deps-only "$so"); done < <(
   find "$APPDIR/usr/lib" \( -path '*obs-modules*' -o -path '*obs-scripting*' -o -path '*obs-plugins*' \) \
-    -name '*.so*' -type f -print0)
+    -name '*.so*' -type f ! -name 'obs-browser*' ! -name 'libcef.so' ! -name 'libEGL.so' \
+    ! -name 'libGLESv2.so' ! -name 'libvk_swiftshader.so' ! -name 'libvulkan.so*' -print0)
 while IFS= read -r -d '' so; do DEPS+=(--library "$so"); done < <(
-  find "$APPDIR/usr/lib" -maxdepth 2 -name 'libobs*.so*' -type f -print0)
+  find "$APPDIR/usr/lib" -maxdepth 1 -name 'libobs*.so*' -type f -print0)
 
 APPIMAGE="myobs-$VER-linux-x86_64.AppImage"
 export LDAI_OUTPUT="$APPIMAGE" OUTPUT="$APPIMAGE" LINUXDEPLOY_OUTPUT_VERSION="$VER"

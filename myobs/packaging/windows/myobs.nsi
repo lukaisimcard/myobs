@@ -28,6 +28,8 @@ RequestExecutionLevel admin
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "FileFunc.nsh"
+!include "LogicLib.nsh"
+!include "Sections.nsh"
 
 Name "${APPNAME} ${VERSION}"
 OutFile "${OUTFILE}"
@@ -59,6 +61,10 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "FileDescription" "${APPNAME} installer"
 VIAddVersionKey "LegalCopyright" "GPL-2.0-or-later"
+
+; Components page presets. NSIS shows "Custom" by itself when the ticks differ from both.
+InstType "All effects (recommended)"
+InstType "None (plain OBS)"
 
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -107,14 +113,88 @@ Section "myobs (required)" SecMain
 SectionEnd
 
 Section "Desktop shortcut" SecDesktop
+  SectionIn 1 2
   SetShellVarContext all
   SetOutPath "$INSTDIR\bin\64bit"
   CreateShortcut "$DESKTOP\myobs.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\${EXE}" 0
 SectionEnd
 
+; myobs effects: every plugin is always installed (so it can be turned on later in
+; Tools > myobs Effects & Plugins). Unticked ones are written to myobs-setup-plugins.ini and
+; myobs does not load them. Silent installs (the updater) keep the user's current choice.
+SectionGroup /e "myobs effects" SecFx
+  Section "Video effects" SecFxVfx
+    SectionIn 1
+  SectionEnd
+  Section "Webcam filters" SecFxFilters
+    SectionIn 1
+  SectionEnd
+  Section "AI effects" SecFxAi
+    SectionIn 1
+  SectionEnd
+  Section "Retro NTSC / VHS" SecFxNtsc
+    SectionIn 1
+  SectionEnd
+  Section "Extra sources" SecFxSources
+    SectionIn 1
+  SectionEnd
+  Section "Recording and overlays" SecFxRecord
+    SectionIn 1
+  SectionEnd
+  Section "Live captions" SecFxCaptions
+    SectionIn 1
+  SectionEnd
+  Section "3D scenes" SecFx3d
+    SectionIn 1
+  SectionEnd
+  Section "Vertical canvas" SecFxVertical
+    SectionIn 1
+  SectionEnd
+  Section "Tools" SecFxTools
+    SectionIn 1
+  SectionEnd
+SectionGroupEnd
+
+!macro MYOBS_FX_OFF SEC MOD
+  ${IfNot} ${SectionIsSelected} ${SEC}
+    StrCpy $R0 "$R0${MOD},"
+  ${EndIf}
+!macroend
+
+Section "-myobs effects choice"
+  ${IfNot} ${Silent}
+    StrCpy $R0 ""
+    !insertmacro MYOBS_FX_OFF ${SecFxVfx} "myobs-vfx"
+    !insertmacro MYOBS_FX_OFF ${SecFxFilters} "myobs-filters"
+    !insertmacro MYOBS_FX_OFF ${SecFxAi} "myobs-ai"
+    !insertmacro MYOBS_FX_OFF ${SecFxNtsc} "myobs-ntsc"
+    !insertmacro MYOBS_FX_OFF ${SecFxSources} "myobs-sources"
+    !insertmacro MYOBS_FX_OFF ${SecFxRecord} "myobs-record"
+    !insertmacro MYOBS_FX_OFF ${SecFxCaptions} "myobs-captions"
+    !insertmacro MYOBS_FX_OFF ${SecFx3d} "myobs-3d"
+    !insertmacro MYOBS_FX_OFF ${SecFxVertical} "myobs-vertical"
+    !insertmacro MYOBS_FX_OFF ${SecFxTools} "myobs-tools"
+    ${GetTime} "" "L" $0 $1 $2 $3 $4 $5 $6
+    Delete "$INSTDIR\myobs-setup-plugins.ini"
+    WriteINIStr "$INSTDIR\myobs-setup-plugins.ini" "Plugins" "Disabled" "$R0"
+    WriteINIStr "$INSTDIR\myobs-setup-plugins.ini" "Plugins" "Stamp" "$2$1$0$4$5$6"
+  ${EndIf}
+SectionEnd
+
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "myobs program files, Start menu entry and uninstaller."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "Put a myobs shortcut on the desktop."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFx} "myobs effects to load. Unticked ones are not loaded (no CPU/GPU cost). Change later in Tools > myobs Effects & Plugins."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFxVfx} "Move, Mouse Zoom, Scale to Sound, Stroke/Glow/Shadow, 3D transitions."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFxFilters} "Upscale, Webcam Enhance, Looks, Shape Mask, Virtual Key Light."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFxAi} "AI Background, Low-light, Face Framing, AI Upscale, Noise Removal."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFxNtsc} "ntsc-rs analog video look."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFxSources} "Source Clone, Freeze, Instant Replay, Gradient, Timer / Clock."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFxRecord} "Source Record, Lower Third, Chat."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFxCaptions} "Speech to text captions filter and source."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFx3d} "3D Scene source and editor."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFxVertical} "Second 9:16 canvas for vertical streams."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFxTools} "Multistream, Capture Doctor."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
@@ -127,6 +207,7 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\obs-plugins"
   RMDir /r "$INSTDIR\core"
   Delete "$INSTDIR\uninstall.exe"
+  Delete "$INSTDIR\myobs-setup-plugins.ini"
   RMDir "$INSTDIR"
   DeleteRegKey HKLM "${UNINST_KEY}"
   DeleteRegKey HKLM "Software\myobs"

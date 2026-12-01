@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>myobs: OBS Studio, with more built in</title>
-<meta name="description" content="myobs is a free, open source fork of OBS Studio with a 3D studio, VFX, AI filters, virtual lights, a theme editor, Game Mode and auto updates built in. Windows, macOS and Linux.">
+<meta name="description" content="myobs is a free, open source fork of OBS Studio with a 3D studio, VFX, AI filters, virtual lights, a theme editor, Game Mode and auto updates built in. For Windows, with macOS and Linux coming soon.">
 <meta name="theme-color" content="#000000">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="img/logo.svg" type="image/svg+xml">
@@ -43,7 +43,7 @@
       <a class="btn" id="hero-dl" href="#download">Download</a>
       <a class="btn btn-ghost" href="https://github.com/lukaisimcard/myobs">View on GitHub</a>
     </div>
-    <p class="fine" id="hero-fine">Windows &middot; macOS &middot; Linux &middot; GPL-2.0 &middot; Installs beside OBS Studio</p>
+    <p class="fine" id="hero-fine">Windows 10 and 11 &middot; macOS and Linux coming soon &middot; GPL-2.0 &middot; Installs beside OBS Studio</p>
     <figure class="window hero-shot">
       <div class="window-bar"><i></i><i></i><i></i><span>myobs</span></div>
       <div class="shot ar-16x9"><img src="img/hero-main.png" alt="myobs main window" loading="eager"></div>
@@ -76,21 +76,19 @@
         </div>
         <p class="note">Not code signed yet. If SmartScreen warns, click <b>More info</b> then <b>Run anyway</b>.</p>
       </article>
-      <article class="dl" data-os="mac">
+      <article class="dl dl-soon" data-os="mac">
         <header><svg class="glyph"><use href="#os-mac"/></svg><div><h3>macOS</h3><p>Apple Silicon and Intel</p></div><em class="you">Your system</em></header>
         <div class="dl-rows">
-          <div class="dl-row" data-asset="mac-dmg"><a class="btn" href="https://github.com/lukaisimcard/myobs/releases/latest">Installer</a><span class="meta">.dmg, drag to Applications</span></div>
-          <div class="dl-row" data-asset="mac-zip"><a class="btn btn-ghost" href="https://github.com/lukaisimcard/myobs/releases/latest">Portable</a><span class="meta">.zip with myobs.app</span></div>
+          <div class="dl-row"><span class="btn btn-soon" aria-disabled="true">Coming soon</span><span class="meta">Installer and portable builds are on the way</span></div>
         </div>
-        <p class="note">Not notarized yet. First launch: right-click myobs.app, choose <b>Open</b>, then <b>Open</b> again.</p>
+        <p class="note">Builds for macOS are being finished. Watch the <a href="https://github.com/lukaisimcard/myobs/releases">releases page</a>.</p>
       </article>
-      <article class="dl" data-os="linux">
+      <article class="dl dl-soon" data-os="linux">
         <header><svg class="glyph"><use href="#os-linux"/></svg><div><h3>Linux</h3><p>x86_64</p></div><em class="you">Your system</em></header>
         <div class="dl-rows">
-          <div class="dl-row" data-asset="linux-deb"><a class="btn" href="https://github.com/lukaisimcard/myobs/releases/latest">Installer</a><span class="meta">.deb, Debian and Ubuntu</span></div>
-          <div class="dl-row" data-asset="linux-appimage"><a class="btn btn-ghost" href="https://github.com/lukaisimcard/myobs/releases/latest">Portable</a><span class="meta">.AppImage</span></div>
+          <div class="dl-row"><span class="btn btn-soon" aria-disabled="true">Coming soon</span><span class="meta">Installer and portable builds are on the way</span></div>
         </div>
-        <p class="note">AppImage: <code>chmod +x myobs-*.AppImage</code>, then run it. The .deb installs to <code>/opt/myobs</code> and adds a <code>myobs</code> command.</p>
+        <p class="note">Builds for Linux (.deb and AppImage) are being finished. Watch the <a href="https://github.com/lukaisimcard/myobs/releases">releases page</a>.</p>
       </article>
     </div>
     <dl class="kinds">
@@ -214,8 +212,8 @@
         <h3>System requirements</h3>
         <ul>
           <li><b>Windows</b> 10 or 11, 64-bit (x64)</li>
-          <li><b>macOS</b> on Apple Silicon or Intel</li>
-          <li><b>Linux</b> x86_64. .deb for Debian and Ubuntu, AppImage for others</li>
+          <li><b>macOS</b> on Apple Silicon or Intel (coming soon)</li>
+          <li><b>Linux</b> x86_64, .deb and AppImage (coming soon)</li>
           <li><b>AI filters</b> on any GPU through DirectML on Windows, CPU fallback</li>
           <li><b>Live Captions</b> on the CPU (AVX2)</li>
           <li>Everything else: the same as OBS Studio 33</li>

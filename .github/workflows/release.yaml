@@ -2,10 +2,10 @@ name: Release
 run-name: myobs release ${{ inputs.version || github.ref_name }}
 # Builds myobs for Windows, macOS and Linux, packages installers and portable builds
 # (myobs/packaging/**) and publishes them on the GitHub release of the tag.
+# Manual only (Actions > Release > Run workflow). Tag pushes do not trigger it, so a release
+# uploaded by hand (python myobs/scripts/gh_api.py) never gets duplicate assets.
+# Windows only for now. The macOS and Linux jobs are kept but disabled (if: false).
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       version:
@@ -105,6 +105,7 @@ jobs:
           retention-days: 7
 
   macos:
+    if: false
     name: macOS ${{ matrix.target }} 🍏
     needs: setup
     runs-on: macos-26
@@ -155,6 +156,7 @@ jobs:
           retention-days: 7
 
   linux:
+    if: false
     name: Linux x86_64 🐧
     needs: setup
     runs-on: ubuntu-26.04
@@ -186,7 +188,7 @@ jobs:
 
       - name: Package AppImage and deb 📀
         run: |
-          sudo apt-get install -y --no-install-recommends file desktop-file-utils patchelf squashfs-tools || true
+          (sudo apt-get update -q && sudo apt-get install -y --no-install-recommends file desktop-file-utils patchelf squashfs-tools qt6-svg-plugins qt6-wayland) || true
           bash myobs/packaging/linux/package.sh '${{ needs.setup.outputs.version }}' build_ubuntu
 
       - name: Upload Artifacts 📡
@@ -199,10 +201,10 @@ jobs:
 
   release:
     name: GitHub Release 🛫
-    needs: [setup, windows, macos, linux]
+    needs: [setup, windows]
     if: >-
       ${{ !cancelled() && needs.setup.result == 'success' && (
-        (needs.windows.result == 'success' && needs.macos.result == 'success' && needs.linux.result == 'success')
+        needs.windows.result == 'success'
         || inputs.allow_partial ) }}
     runs-on: ubuntu-26.04
     steps:

@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/lukaisimcard/myobs/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/lukaisimcard/myobs?label=download&color=white&labelColor=000"></a>
-  <img alt="Platforms: Windows, macOS, Linux" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-000">
+  <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows%20(macOS%20%26%20Linux%20soon)-000">
   <img alt="Based on OBS Studio 33" src="https://img.shields.io/badge/based%20on-OBS%20Studio%2033-302E31?logo=obsstudio&logoColor=white">
   <img alt="License: GPL-2.0" src="https://img.shields.io/badge/license-GPL--2.0-blue">
 </p>
@@ -26,15 +26,14 @@ Get the latest build from **[Releases](https://github.com/lukaisimcard/myobs/rel
 | Platform | Installer | Portable |
 |---|---|---|
 | Windows 10/11 x64 | [`myobs-<ver>-windows-x64-setup.exe`](https://github.com/lukaisimcard/myobs/releases/latest) | [`myobs-<ver>-windows-x64-portable.zip`](https://github.com/lukaisimcard/myobs/releases/latest) |
-| macOS (Apple Silicon, Intel) | [`myobs-<ver>-macos-<arch>.dmg`](https://github.com/lukaisimcard/myobs/releases/latest) | [`myobs-<ver>-macos-<arch>` app `.zip`](https://github.com/lukaisimcard/myobs/releases/latest) |
-| Linux x86_64 | [`myobs-<ver>-linux-amd64.deb`](https://github.com/lukaisimcard/myobs/releases/latest) | [`myobs-<ver>-linux-x86_64.AppImage`](https://github.com/lukaisimcard/myobs/releases/latest) |
+| macOS (Apple Silicon, Intel) | Coming soon | Coming soon |
+| Linux x86_64 | Coming soon | Coming soon |
 
 - **Installer**: myobs uses its own settings folder, separate from OBS Studio, so both can be installed. The first start offers a one-time import of your OBS Studio settings (copied, never moved).
 - **Portable**: nothing to install. The Windows zip keeps settings, scenes and logs in a `config` folder next to the app.
 - **Windows**: not code signed yet. If SmartScreen warns, click **More info** then **Run anyway**.
-- **macOS**: not notarized yet. The first time, right-click myobs.app and choose **Open**, then **Open** again.
-- **Linux**: `chmod +x myobs-*.AppImage` and run it. The `.deb` installs to `/opt/myobs` and adds a `myobs` command.
-- **Updates**: myobs checks GitHub releases at most once a day (never while live or in Game Mode). Windows builds update themselves after a sha256 check, macOS and Linux open the release page. Help > Check for Updates checks now.
+- **macOS and Linux**: builds are coming soon.
+- **Updates**: myobs checks GitHub releases at most once a day (never while live or in Game Mode). Windows builds update themselves after a sha256 check. Help > Check for Updates checks now.
 
 ## Why myobs
 

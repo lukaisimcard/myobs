@@ -30,6 +30,7 @@
 #include <fstream>
 
 extern bool restart;
+void MyobsApplyPluginChoice(); /* myobs/MyobsPlugins.cpp: myobs effects the user turned off */
 
 namespace OBS {
 
@@ -69,6 +70,7 @@ void PluginManager::preLoad()
 {
 	loadModuleConfiguration_();
 	disableModules_();
+	::MyobsApplyPluginChoice();
 }
 
 void PluginManager::postLoad()

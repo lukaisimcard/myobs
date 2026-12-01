@@ -18,17 +18,15 @@ myobs is OBS Studio with the features people install plugins for built in, plus 
 | Platform | Installer | Portable |
 |---|---|---|
 | Windows x64 | `myobs-VERSION-windows-x64-setup.exe` | `myobs-VERSION-windows-x64-portable.zip` (unzip anywhere, settings stay in the folder) |
-| macOS Apple Silicon | `myobs-VERSION-macos-arm64.dmg` | `myobs-VERSION-macos-arm64-app.zip` |
-| macOS Intel | `myobs-VERSION-macos-x86_64.dmg` | `myobs-VERSION-macos-x86_64-app.zip` |
-| Linux x86_64 | `myobs-VERSION-linux-amd64.deb` | `myobs-VERSION-linux-x86_64.AppImage` |
+
+macOS and Linux builds are coming soon.
 
 Each file has a `.sha256` checksum next to it.
 
 ## Notes
 
 - **Windows**: the installer is not code signed yet. If SmartScreen shows a warning, click "More info" then "Run anyway". The installed myobs uses the same settings folder as OBS Studio (`%APPDATA%\obs-studio`). Use the portable zip to keep them separate.
-- **macOS**: the app is not notarized. The first time, right-click myobs.app and choose Open, then Open again. Or run `xattr -dr com.apple.quarantine /Applications/myobs.app`.
-- **Linux**: `chmod +x myobs-*.AppImage` and run it. The .deb installs to `/opt/myobs` and adds a `myobs` command.
-- AI filters use the GPU through DirectML on Windows. Other platforms fall back to the CPU where a feature is available.
+- The installer lets you pick which myobs effects to enable (All, None or Custom). Change it later in Tools > myobs Effects & Plugins.
+- AI filters use the GPU through DirectML, with a CPU fallback.
 
 myobs is based on OBS Studio and licensed under the GNU GPL v2.0 or later.
