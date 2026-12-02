@@ -17,6 +17,7 @@ struct freeze_filter {
 	obs_source_t *self;
 	gs_texrender_t *frozen_tr;
 	gs_texrender_t *live_tr;
+	bool live_used;
 	bool have_frozen;
 	uint32_t frozen_cx, frozen_cy;
 
@@ -204,6 +205,12 @@ static bool is_hdr(obs_source_t *target)
 	return target && myobs_src_space(target) == GS_CS_709_EXTENDED;
 }
 
+static void release_tr(gs_texrender_t **tr)
+{
+	gs_texrender_destroy(*tr);
+	*tr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+}
+
 static void freeze_render(void *data, gs_effect_t *effect)
 {
 	UNUSED_PARAMETER(effect);
@@ -225,15 +232,26 @@ static void freeze_render(void *data, gs_effect_t *effect)
 	}
 
 	if (f->t <= 0.0f || !f->have_frozen) {
+		/* back to live: the frozen frame and the fade target are not needed until the next freeze */
+		if (f->have_frozen && !f->want_frozen && !f->capture_pending) {
+			f->have_frozen = false;
+			release_tr(&f->frozen_tr);
+			release_tr(&f->live_tr);
+		}
 		obs_source_skip_video_filter(f->self);
 		return;
 	}
 
 	gs_texture_t *frozen = gs_texrender_get_texture(f->frozen_tr);
 	if (f->t >= 1.0f || f->frozen_cx != cx || f->frozen_cy != cy) {
+		if (f->live_used) {
+			f->live_used = false;
+			release_tr(&f->live_tr);
+		}
 		myobs_src_draw(frozen, GS_CS_SRGB, 0, 0, f->frozen_cx, f->frozen_cy, f->frozen_cx, f->frozen_cy);
 		return;
 	}
+	f->live_used = true;
 	if (!render_input(f, f->live_tr, cx, cy)) {
 		myobs_src_draw(frozen, GS_CS_SRGB, 0, 0, cx, cy, cx, cy);
 		return;
