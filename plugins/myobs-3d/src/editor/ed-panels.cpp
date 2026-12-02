@@ -1093,6 +1093,8 @@ void PropertiesPanel::buildWorld()
 		FormBuilder fb{this, ed_, f, true, 0};
 		fb.color(T("Studio.Ambient"), "ambient", false);
 		fb.num(T("Studio.AmbientStrength"), "ambient_intensity", 0, 100, 0.05, 2);
+		fb.choice(T("Studio.SourcesLit"), "sources_lit",
+			  {{"layer", "Studio.SourcesLitLayer"}, {"all", "Studio.SourcesLitAll"}, {"none", "Studio.SourcesLitNone"}});
 		fb.integer(T("Studio.MaxLights"), "max_lights", 1, 8);
 		fb.check(T("Studio.NormalMaps"), "normal_maps");
 	}

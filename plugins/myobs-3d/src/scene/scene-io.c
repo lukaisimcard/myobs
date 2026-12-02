@@ -57,6 +57,7 @@ static const char *proj_names[] = {"perspective", "ortho"};
 static const char *bg_names[] = {"color", "gradient", "source", "none"};
 static const char *fog_names[] = {"off", "linear", "exp", "exp2"};
 static const char *aa_names[] = {"none", "fxaa", "ssaa2"};
+static const char *sources_lit_names[] = {"layer", "all", "none"};
 static const char *kind_names[] = {"empty", "mesh", "layer", "light", "camera"};
 static const char *prim_names[] = {"asset", "cube", "sphere", "plane", "cylinder", "cone", "torus"};
 static const char *fx_type_names[] = {"none", "fog", "smoke", "fire", "particles"};
@@ -455,6 +456,8 @@ static obs_data_t *env_save(m3d_scene *s)
 	obs_data_set_string(d, "aa", aa_names[s->quality.aa >= 0 && s->quality.aa < 3 ? s->quality.aa : 1]);
 	obs_data_set_bool(d, "normal_maps", s->quality.normal_maps);
 	obs_data_set_int(d, "max_lights", s->quality.max_lights);
+	obs_data_set_string(d, "sources_lit",
+			    sources_lit_names[s->quality.sources_lit >= 0 && s->quality.sources_lit < 3 ? s->quality.sources_lit : 0]);
 	obs_data_set_int(d, "active_camera", s->active_camera);
 	return d;
 }
@@ -481,6 +484,7 @@ static void env_load(m3d_scene *s, obs_data_t *d)
 	GETE(d, "aa", s->quality.aa, aa_names);
 	GETB(d, "normal_maps", s->quality.normal_maps);
 	GETI(d, "max_lights", s->quality.max_lights);
+	GETE(d, "sources_lit", s->quality.sources_lit, sources_lit_names);
 	if (HAS(d, "active_camera"))
 		s->active_camera = (m3d_id)obs_data_get_int(d, "active_camera");
 	e->shadow_size = e->shadow_size < 256 ? 256 : (e->shadow_size > 4096 ? 4096 : e->shadow_size);

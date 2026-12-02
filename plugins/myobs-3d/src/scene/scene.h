@@ -228,6 +228,7 @@ struct m3d_quality {
 	int aa;             /* enum m3d_aa_mode, default FXAA */
 	bool normal_maps;   /* default true */
 	int max_lights;     /* 1..8, default 8 */
+	int sources_lit;    /* OBS source layers and scene lights: 0 each layer's own "lit", 1 all lit, 2 all unlit */
 };
 
 /* ---- keyframe animation (anim.c) ----

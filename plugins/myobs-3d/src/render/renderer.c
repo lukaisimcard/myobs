@@ -701,9 +701,11 @@ static void add_layer_item(m3d_renderer *r, m3d_scene *s, struct m3d_node *n, co
 	m->opaque_tex = !n->layer.alpha;
 	m->premul = true;
 	m->double_sided = n->layer.two_sided;
-	m->layer_tech = !n->layer.lit;
+	/* World > Lighting > Lights on OBS sources can light (or unlight) every layer at once, else the layer decides */
+	bool lit = s->quality.sources_lit == 1 ? true : (s->quality.sources_lit == 2 ? false : n->layer.lit);
+	m->layer_tech = !lit;
 	m->cast = n->layer.cast_shadows;
-	m->receive = n->layer.lit && n->layer.receive_shadows;
+	m->receive = lit && n->layer.receive_shadows;
 	m->shadow_code = shadow_code(n->layer.shadow_strength);
 	m->shadow_only = n->layer.shadow_only;
 	m->cutoff = 0.0f;

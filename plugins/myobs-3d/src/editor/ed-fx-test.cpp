@@ -212,6 +212,23 @@ static void runFxTest(const std::string &dir)
 			}
 			/* 1.5 s later: animated state */
 			fxSaveImage(ed->doc.source(), dir + "/fx-" + g.name + ".png");
+			if (!strcmp(g.name, "fog-layer")) {
+				/* World > Lighting > Lights on OBS sources = all: the unlit layer is shaded too; round trip */
+				obs_data_t *e = obs_data_create();
+				obs_data_set_string(e, "sources_lit", "all");
+				ed->doc.updateEnv(e);
+				obs_data_release(e);
+				std::string json = ed->doc.serialize();
+				blog(LOG_INFO, "[myobs-3d] fx test: sources_lit all saved -> %s",
+				     (json.find("\"sources_lit\":\"all\"") != std::string::npos || json.find("\"sources_lit\": \"all\"") != std::string::npos) ? "OK" : "FAIL");
+				QTimer::singleShot(300, qApp, [ed, dir]() {
+					fxSaveImage(ed->doc.source(), dir + "/fx-fog-layer-all-lit.png");
+					obs_data_t *e2 = obs_data_create();
+					obs_data_set_string(e2, "sources_lit", "layer");
+					ed->doc.updateEnv(e2);
+					obs_data_release(e2);
+				});
+			}
 			*phase = 0;
 			(*idx)++;
 			return;
