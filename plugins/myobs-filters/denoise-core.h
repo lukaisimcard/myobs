@@ -22,6 +22,8 @@ void myobs_denoise_set(struct myobs_denoise *d, const struct myobs_denoise_param
 bool myobs_denoise_active(const struct myobs_denoise *d);
 /* forget the history (next frame starts fresh) */
 void myobs_denoise_reset(struct myobs_denoise *d);
+/* reset and free the render targets (graphics thread), they are made again on the next frame */
+void myobs_denoise_release(struct myobs_denoise *d);
 
 /* Renders the filter's target through the denoiser once per new source frame. Later calls in the same
  * video frame, and calls while an async source (webcam, media) repeats its last frame, reuse the result.

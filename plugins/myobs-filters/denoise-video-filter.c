@@ -183,6 +183,27 @@ void myobs_denoise_reset(struct myobs_denoise *d)
 	d->out_valid = false;
 }
 
+static void release_rt(gs_texrender_t **rt, enum gs_color_format format)
+{
+	gs_texrender_destroy(*rt);
+	*rt = gs_texrender_create(format, GS_ZS_NONE);
+}
+
+void myobs_denoise_release(struct myobs_denoise *d)
+{
+	myobs_denoise_reset(d);
+	d->cx = d->cy = 0;
+	release_rt(&d->temporal_rt, GS_RGBA16F);
+	release_rt(&d->chroma_rt, GS_RGBA16F);
+	release_rt(&d->hist[0], GS_RGBA16F);
+	release_rt(&d->hist[1], GS_RGBA16F);
+	gs_texrender_destroy(d->dump_in);
+	gs_texrender_destroy(d->dump_out);
+	gs_stagesurface_destroy(d->dump_stage);
+	d->dump_in = d->dump_out = NULL;
+	d->dump_stage = NULL;
+}
+
 static void current_sigma(struct myobs_denoise *d, struct vec2 *out)
 {
 	float sy, sc;
@@ -618,6 +639,14 @@ static struct obs_source_frame *denoise_filter_video(void *data, struct obs_sour
 	return frame;
 }
 
+static void denoise_hide(void *data)
+{
+	struct denoise_filter *f = data;
+	obs_enter_graphics();
+	myobs_denoise_release(f->dn);
+	obs_leave_graphics();
+}
+
 static bool strength_modified(obs_properties_t *props, obs_property_t *p, obs_data_t *settings)
 {
 	UNUSED_PARAMETER(props);
@@ -705,6 +734,7 @@ struct obs_source_info myobs_denoise_video_filter = {
 	.update = denoise_update,
 	.video_render = denoise_render,
 	.filter_video = denoise_filter_video,
+	.hide = denoise_hide,
 	.get_properties = denoise_properties,
 	.get_defaults = denoise_defaults,
 };

@@ -16,6 +16,7 @@
 #include <obs-module.h>
 #include <graphics/vec2.h>
 #include <util/platform.h>
+#include "myobs-common.h"
 
 #define S_MODE "mode"
 #define S_FACTOR "factor"
@@ -353,6 +354,14 @@ static uint32_t upscale_height(void *data)
 	return f->valid ? f->cy_out : 0;
 }
 
+static void upscale_hide(void *data)
+{
+	struct upscale_filter *f = data;
+	obs_enter_graphics();
+	myobs_texrender_release(&f->texrender, GS_RGBA);
+	obs_leave_graphics();
+}
+
 struct obs_source_info myobs_upscale_filter = {
 	.id = "myobs_upscale_filter",
 	.type = OBS_SOURCE_TYPE_FILTER,
@@ -363,6 +372,7 @@ struct obs_source_info myobs_upscale_filter = {
 	.update = upscale_update,
 	.video_tick = upscale_tick,
 	.video_render = upscale_render,
+	.hide = upscale_hide,
 	.get_properties = upscale_properties,
 	.get_defaults = upscale_defaults,
 	.get_width = upscale_width,

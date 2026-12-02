@@ -193,6 +193,14 @@ static struct obs_source_frame *enhance_filter_video(void *data, struct obs_sour
 	return frame;
 }
 
+static void enhance_hide(void *data)
+{
+	struct enhance_filter *f = data;
+	obs_enter_graphics();
+	myobs_denoise_release(f->dn);
+	obs_leave_graphics();
+}
+
 static bool preset_modified(obs_properties_t *props, obs_property_t *p, obs_data_t *settings)
 {
 	UNUSED_PARAMETER(props);
@@ -279,6 +287,7 @@ struct obs_source_info myobs_enhance_filter = {
 	.update = enhance_update,
 	.video_render = enhance_render,
 	.filter_video = enhance_filter_video,
+	.hide = enhance_hide,
 	.get_properties = enhance_properties,
 	.get_defaults = enhance_defaults,
 };

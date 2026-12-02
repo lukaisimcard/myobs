@@ -262,6 +262,14 @@ static void greenscreen_defaults(obs_data_t *settings)
 	obs_data_set_default_bool(settings, S_SHOW_MATTE, false);
 }
 
+static void greenscreen_hide(void *data)
+{
+	struct greenscreen_filter *f = data;
+	obs_enter_graphics();
+	myobs_texrender_release(&f->bg_render, GS_RGBA);
+	obs_leave_graphics();
+}
+
 struct obs_source_info myobs_greenscreen_filter = {
 	.id = "myobs_greenscreen_filter",
 	.type = OBS_SOURCE_TYPE_FILTER,
@@ -272,6 +280,7 @@ struct obs_source_info myobs_greenscreen_filter = {
 	.update = greenscreen_update,
 	.video_tick = greenscreen_tick,
 	.video_render = greenscreen_render,
+	.hide = greenscreen_hide,
 	.get_properties = greenscreen_properties,
 	.get_defaults = greenscreen_defaults,
 };

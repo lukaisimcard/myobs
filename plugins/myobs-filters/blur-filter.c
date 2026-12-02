@@ -328,6 +328,14 @@ static void blur_defaults(obs_data_t *settings)
 	obs_data_set_default_bool(settings, S_SHOW_MASK, false);
 }
 
+static void blur_hide(void *data)
+{
+	struct blur_filter *f = data;
+	obs_enter_graphics();
+	myobs_texrender_release(&f->texrender, GS_RGBA);
+	obs_leave_graphics();
+}
+
 struct obs_source_info myobs_blur_filter = {
 	.id = "myobs_blur_filter",
 	.type = OBS_SOURCE_TYPE_FILTER,
@@ -337,6 +345,7 @@ struct obs_source_info myobs_blur_filter = {
 	.destroy = blur_destroy,
 	.update = blur_update,
 	.video_render = blur_render,
+	.hide = blur_hide,
 	.get_properties = blur_properties,
 	.get_defaults = blur_defaults,
 };

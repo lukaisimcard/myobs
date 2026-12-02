@@ -601,6 +601,14 @@ static void particles_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, S_COLOR2, 0xFFE040A0);
 }
 
+static void particles_hide(void *data)
+{
+	struct particles_source *s = data;
+	obs_enter_graphics();
+	myobs_texrender_release(&s->render, GS_RGBA);
+	obs_leave_graphics();
+}
+
 struct obs_source_info myobs_particles_source = {
 	.id = "myobs_particles",
 	.type = OBS_SOURCE_TYPE_INPUT,
@@ -612,6 +620,7 @@ struct obs_source_info myobs_particles_source = {
 	.update = particles_update,
 	.video_tick = particles_tick,
 	.video_render = particles_render,
+	.hide = particles_hide,
 	.get_width = particles_width,
 	.get_height = particles_height,
 	.get_properties = particles_properties,

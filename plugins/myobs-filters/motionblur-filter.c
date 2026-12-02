@@ -151,6 +151,16 @@ static void motionblur_render(void *data, gs_effect_t *effect)
 	gs_blend_state_pop();
 }
 
+static void motionblur_hide(void *data)
+{
+	struct motionblur_filter *f = data;
+	obs_enter_graphics();
+	myobs_texrender_release(&f->history[0], GS_RGBA16F);
+	myobs_texrender_release(&f->history[1], GS_RGBA16F);
+	obs_leave_graphics();
+	f->history_valid = false;
+}
+
 static obs_properties_t *motionblur_properties(void *data)
 {
 	UNUSED_PARAMETER(data);
@@ -183,6 +193,7 @@ struct obs_source_info myobs_motionblur_filter = {
 	.destroy = motionblur_destroy,
 	.update = motionblur_update,
 	.video_render = motionblur_render,
+	.hide = motionblur_hide,
 	.get_properties = motionblur_properties,
 	.get_defaults = motionblur_defaults,
 };

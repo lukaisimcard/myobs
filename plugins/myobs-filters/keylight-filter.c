@@ -1321,6 +1321,16 @@ static obs_properties_t *keylight_properties(void *data)
 	return props;
 }
 
+static void keylight_hide(void *data)
+{
+	struct keylight_filter *f = data;
+	obs_enter_graphics();
+	myobs_texrender_release(&f->full, GS_RGBA);
+	myobs_texrender_release(&f->low, GS_RGBA16F);
+	myobs_texrender_release(&f->scratch, GS_RGBA);
+	obs_leave_graphics();
+}
+
 struct obs_source_info myobs_keylight_filter = {
 	.id = "myobs_keylight_filter",
 	.type = OBS_SOURCE_TYPE_FILTER,
@@ -1331,6 +1341,7 @@ struct obs_source_info myobs_keylight_filter = {
 	.update = keylight_update,
 	.video_tick = keylight_tick,
 	.video_render = keylight_render,
+	.hide = keylight_hide,
 	.get_properties = keylight_properties,
 	.get_defaults = keylight_defaults,
 };

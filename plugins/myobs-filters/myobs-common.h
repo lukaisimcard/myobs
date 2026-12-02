@@ -36,6 +36,16 @@ static inline bool myobs_source_is_hdr(obs_source_t *filter)
 	return space == GS_CS_709_EXTENDED;
 }
 
+/* Frees the texture of a texrender (graphics thread). gs_texrender_begin makes it again when needed, so
+ * filters call this from .hide to not keep full size targets for sources that are not shown. */
+static inline void myobs_texrender_release(gs_texrender_t **tr, enum gs_color_format format)
+{
+	if (!*tr)
+		return;
+	gs_texrender_destroy(*tr);
+	*tr = gs_texrender_create(format, GS_ZS_NONE);
+}
+
 static inline void myobs_set_color(gs_eparam_t *param, uint32_t rgba_abgr)
 {
 	struct vec4 c;
