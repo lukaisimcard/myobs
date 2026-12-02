@@ -273,6 +273,8 @@ static void lock_hotkey(void *data, obs_hotkey_id id, obs_hotkey_t *key, bool pr
 	blog(LOG_INFO, "[myobs-ai] '%s': follow cam %s", obs_source_get_name(f->context), f->locked ? "locked" : "unlocked");
 }
 
+static void dt_release(void *param);
+
 static void *dt_create(obs_data_t *settings, obs_source_t *source)
 {
 	struct detect_filter *f = bzalloc(sizeof(*f));
@@ -304,7 +306,34 @@ static void *dt_create(obs_data_t *settings, obs_source_t *source)
 	dt_output_register(f);
 	f->hotkey = obs_hotkey_register_source(source, "myobs_ai_detect_lock", S("AIDT.LockHotkey"), lock_hotkey, f);
 	ai_capture_init(&f->cap, source, dt_worker_process, f, "myobs-ai detect");
+	ai_capture_set_release(&f->cap, dt_release);
 	return f;
+}
+
+/* worker thread, hidden for a while: sessions and tensors are made again with the next frame */
+static void dt_release(void *param)
+{
+	struct detect_filter *f = param;
+	dt_worker_free(f);
+	f->w.tensor_cap = f->w.tensor2_cap = 0;
+}
+
+static void dt_release_rt(gs_texrender_t **tr, enum gs_color_format format)
+{
+	gs_texrender_destroy(*tr);
+	*tr = gs_texrender_create(format, GS_ZS_NONE);
+}
+
+static void dt_hide(void *data)
+{
+	struct detect_filter *f = data;
+	ai_capture_hide(&f->cap);
+	obs_enter_graphics();
+	dt_release_rt(&f->mask_rt, GS_R8);
+	dt_release_rt(&f->blur_a, GS_RGBA);
+	dt_release_rt(&f->blur_b, GS_RGBA);
+	dt_release_rt(&f->comp_rt, GS_RGBA);
+	obs_leave_graphics();
 }
 
 static void dt_destroy(void *data)
@@ -1191,6 +1220,7 @@ struct obs_source_info myobs_ai_detect_filter = {
 	.get_defaults = dt_defaults,
 	.get_properties = dt_properties,
 	.video_render = dt_video_render,
+	.hide = dt_hide,
 	.video_tick = dt_tick,
 	.video_get_color_space = dt_get_color_space,
 };

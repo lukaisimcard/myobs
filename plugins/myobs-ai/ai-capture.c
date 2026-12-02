@@ -1,6 +1,7 @@
 #include <graphics/graphics.h>
 #include <util/bmem.h>
 #include <string.h>
+#include <errno.h>
 #include "ai-capture.h"
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -15,17 +16,32 @@ static void *worker_main(void *data)
 	/* inference is background work: a game (or the encoder) goes first */
 	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
-	while (os_event_wait(c->event) == 0) {
+	for (;;) {
+		/* wakes every second to see if a hidden filter's model can go */
+		const int r = os_event_timedwait(c->event, 1000);
 		if (c->stop)
 			break;
+		if (r != 0 && r != ETIMEDOUT)
+			break;
 		pthread_mutex_lock(&c->mutex);
+		const bool job = c->busy;
 		uint32_t w = c->w, h = c->h;
+		const bool rel = !job && c->release && c->hidden && !c->released &&
+				 os_gettime_ns() - c->hidden_ns >= AI_IDLE_RELEASE_NS;
+		if (rel)
+			c->released = true;
 		pthread_mutex_unlock(&c->mutex);
-		if (w && h)
-			c->process(c->param, c->buf, w, h, w * 4);
-		pthread_mutex_lock(&c->mutex);
-		c->busy = false;
-		pthread_mutex_unlock(&c->mutex);
+		if (job) {
+			if (w && h)
+				c->process(c->param, c->buf, w, h, w * 4);
+			pthread_mutex_lock(&c->mutex);
+			c->busy = false;
+			pthread_mutex_unlock(&c->mutex);
+		}
+		if (rel) {
+			blog(LOG_INFO, "[myobs-ai] %s: hidden, model unloaded", c->thread_name);
+			c->release(c->param);
+		}
 	}
 	return NULL;
 }
@@ -75,6 +91,43 @@ void ai_capture_free(struct ai_capture *c)
 	memset(c, 0, sizeof(*c));
 }
 
+void ai_capture_set_release(struct ai_capture *c, ai_release_fn release)
+{
+	pthread_mutex_lock(&c->mutex);
+	c->release = release;
+	pthread_mutex_unlock(&c->mutex);
+}
+
+/* video thread, like feed(): the capture buffer is only written there while the worker is not busy */
+void ai_capture_hide(struct ai_capture *c)
+{
+	if (!c->full)
+		return;
+	obs_enter_graphics();
+	gs_texrender_destroy(c->full);
+	gs_texrender_destroy(c->small);
+	c->full = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	c->small = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	for (int i = 0; i < 2; i++) {
+		gs_stagesurface_destroy(c->stage[i]);
+		c->stage[i] = NULL;
+		c->staged[i] = false;
+		c->stage_w[i] = c->stage_h[i] = 0;
+	}
+	obs_leave_graphics();
+
+	pthread_mutex_lock(&c->mutex);
+	if (!c->busy) {
+		bfree(c->buf);
+		c->buf = NULL;
+		c->cap = 0;
+		c->w = c->h = 0;
+	}
+	c->hidden = true;
+	c->hidden_ns = os_gettime_ns();
+	pthread_mutex_unlock(&c->mutex);
+}
+
 void ai_capture_size(uint32_t cx, uint32_t cy, uint32_t want_h, uint32_t *pw, uint32_t *ph)
 {
 	if (!want_h || want_h >= cy) {
@@ -90,6 +143,11 @@ void ai_capture_size(uint32_t cx, uint32_t cy, uint32_t want_h, uint32_t *pw, ui
 
 static void feed(struct ai_capture *c, int idx)
 {
+	pthread_mutex_lock(&c->mutex);
+	c->hidden = false;
+	c->released = false;
+	pthread_mutex_unlock(&c->mutex);
+
 	if (!c->staged[idx])
 		return;
 	c->staged[idx] = false;

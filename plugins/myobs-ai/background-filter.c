@@ -527,6 +527,37 @@ static void bg_update(void *data, obs_data_t *settings)
 	load_image(f, f->mode == MODE_IMAGE ? obs_data_get_string(settings, "image") : NULL);
 }
 
+/* worker thread, hidden for a while: the session and buffers are made again with the next frame. The last mask
+ * stays, so a re-shown source is never drawn unmasked while the model loads. */
+static void bg_release(void *param)
+{
+	struct bg_filter *f = param;
+	free_rec(f);
+	ai_session_destroy(f->session);
+	f->session = NULL;
+	f->session_failed = false;
+	f->prev_valid = false;
+	bfree(f->tensor);
+	bfree(f->prob);
+	bfree(f->back);
+	f->tensor = NULL;
+	f->prob = NULL;
+	f->back = NULL;
+	f->tensor_cap = f->img_cap = f->back_cap = 0;
+}
+
+static void bg_hide(void *data)
+{
+	struct bg_filter *f = data;
+	ai_capture_hide(&f->cap);
+	obs_enter_graphics();
+	gs_texrender_destroy(f->blur_a);
+	gs_texrender_destroy(f->blur_b);
+	f->blur_a = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
+	f->blur_b = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
+	obs_leave_graphics();
+}
+
 static void *bg_create(obs_data_t *settings, obs_source_t *source)
 {
 	struct bg_filter *f = bzalloc(sizeof(*f));
@@ -543,6 +574,7 @@ static void *bg_create(obs_data_t *settings, obs_source_t *source)
 	obs_leave_graphics();
 	bg_update(f, settings);
 	ai_capture_init(&f->cap, source, bg_process, f, "myobs-ai background");
+	ai_capture_set_release(&f->cap, bg_release);
 	return f;
 }
 
@@ -908,6 +940,7 @@ struct obs_source_info myobs_ai_background_filter = {
 	.get_defaults = bg_defaults,
 	.get_properties = bg_properties,
 	.video_render = bg_render,
+	.hide = bg_hide,
 	.video_tick = bg_tick,
 	.video_get_color_space = bg_get_color_space,
 };

@@ -176,6 +176,36 @@ static void sr_process(void *param, const uint8_t *rgba, uint32_t w, uint32_t h,
 	}
 }
 
+/* worker thread, hidden for a while: the session is made again with the next frame */
+static void sr_release(void *param)
+{
+	struct sr_filter *f = param;
+	ai_session_destroy(f->session);
+	f->session = NULL;
+	f->session_failed = false;
+	bfree(f->tensor);
+	bfree(f->back);
+	f->tensor = NULL;
+	f->back = NULL;
+	f->tensor_cap = f->back_cap = 0;
+}
+
+/* the texture is uploaded again from the last result when shown */
+static void sr_hide(void *data)
+{
+	struct sr_filter *f = data;
+	ai_capture_hide(&f->cap);
+	obs_enter_graphics();
+	gs_texture_destroy(f->sr_tex);
+	obs_leave_graphics();
+	f->sr_tex = NULL;
+	f->tex_w = f->tex_h = 0;
+	pthread_mutex_lock(&f->mutex);
+	if (f->ready && f->ready_w && f->ready_h)
+		f->has_ready = true;
+	pthread_mutex_unlock(&f->mutex);
+}
+
 static void sr_update(void *data, obs_data_t *settings)
 {
 	struct sr_filter *f = data;
@@ -207,6 +237,7 @@ static void *sr_create(obs_data_t *settings, obs_source_t *source)
 	snprintf(f->device, sizeof(f->device), "%s", obs_module_text("AI.Status.Starting"));
 	sr_update(f, settings);
 	ai_capture_init(&f->cap, source, sr_process, f, "myobs-ai upscale");
+	ai_capture_set_release(&f->cap, sr_release);
 	return f;
 }
 
@@ -386,6 +417,7 @@ struct obs_source_info myobs_ai_upscale_filter = {
 	.get_width = sr_width,
 	.get_height = sr_height,
 	.video_render = sr_render,
+	.hide = sr_hide,
 	.video_tick = sr_tick,
 	.video_get_color_space = sr_get_color_space,
 };

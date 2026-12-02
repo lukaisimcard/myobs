@@ -241,6 +241,21 @@ static bool ff_lock_clicked(obs_properties_t *props, obs_property_t *p, void *da
 	return false;
 }
 
+/* worker thread, hidden for a while: the session is made again with the next frame */
+static void ff_release(void *param)
+{
+	struct face_filter *f = param;
+	ai_session_destroy(f->session);
+	f->session = NULL;
+	f->session_failed = false;
+}
+
+static void ff_hide(void *data)
+{
+	struct face_filter *f = data;
+	ai_capture_hide(&f->cap);
+}
+
 static void ff_update(void *data, obs_data_t *settings)
 {
 	struct face_filter *f = data;
@@ -282,6 +297,7 @@ static void *ff_create(obs_data_t *settings, obs_source_t *source)
 	f->hotkey = obs_hotkey_register_source(source, "myobs_ai_face_lock", obs_module_text("AIFF.LockHotkey"),
 					       ff_lock_hotkey, f);
 	ai_capture_init(&f->cap, source, ff_process, f, "myobs-ai face");
+	ai_capture_set_release(&f->cap, ff_release);
 	return f;
 }
 
@@ -537,6 +553,7 @@ struct obs_source_info myobs_ai_face_filter = {
 	.get_defaults = ff_defaults,
 	.get_properties = ff_properties,
 	.video_render = ff_render,
+	.hide = ff_hide,
 	.video_tick = ff_tick,
 	.video_get_color_space = ff_get_color_space,
 };

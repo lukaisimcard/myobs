@@ -10,6 +10,10 @@
  *   (no GPU stall) and handed to a worker thread, or dropped if the worker is still busy. */
 
 typedef void (*ai_process_fn)(void *param, const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t stride);
+typedef void (*ai_release_fn)(void *param);
+
+/* a hidden filter frees its model session after this long (re-shown sooner: nothing is reloaded) */
+#define AI_IDLE_RELEASE_NS 10000000000ULL
 
 struct ai_capture {
 	obs_source_t *context;
@@ -32,11 +36,22 @@ struct ai_capture {
 	void *param;
 	volatile long dropped;
 	const char *thread_name;
+
+	/* idle release (under mutex): see ai_capture_hide */
+	ai_release_fn release;
+	bool hidden, released;
+	uint64_t hidden_ns;
 };
 
 bool ai_capture_init(struct ai_capture *c, obs_source_t *context, ai_process_fn process, void *param,
 		     const char *thread_name);
 void ai_capture_free(struct ai_capture *c);
+
+/* release(param) runs on the worker thread once the filter was hidden for AI_IDLE_RELEASE_NS; it frees the model
+ * session and worker buffers, process() makes them again with the next frame */
+void ai_capture_set_release(struct ai_capture *c, ai_release_fn release);
+/* call from the filter's .hide: frees the capture textures and staging surfaces now, starts the idle timer */
+void ai_capture_hide(struct ai_capture *c);
 
 /* call from video_render. pw/ph: capture size for the worker; feed=false skips capturing this frame.
  * Returns the full-size source texture (GS_RGBA, straight alpha) or NULL if the filter must be skipped. */

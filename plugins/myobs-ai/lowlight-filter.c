@@ -152,6 +152,15 @@ static void ll_process(void *param, const uint8_t *rgba, uint32_t w, uint32_t h,
 	}
 }
 
+/* worker thread, hidden for a while: the session is made again with the next frame */
+static void ll_release(void *param)
+{
+	struct ll_filter *f = param;
+	ai_session_destroy(f->session);
+	f->session = NULL;
+	f->session_failed = false;
+}
+
 static void ll_update(void *data, obs_data_t *settings)
 {
 	struct ll_filter *f = data;
@@ -184,6 +193,7 @@ static void *ll_create(obs_data_t *settings, obs_source_t *source)
 	snprintf(f->device, sizeof(f->device), "%s", obs_module_text("AI.Status.Starting"));
 	ll_update(f, settings);
 	ai_capture_init(&f->cap, source, ll_process, f, "myobs-ai low-light");
+	ai_capture_set_release(&f->cap, ll_release);
 	return f;
 }
 
@@ -203,6 +213,12 @@ static void ll_destroy(void *data)
 	bfree(f->back);
 	bfree(f->ready);
 	bfree(f);
+}
+
+static void ll_hide(void *data)
+{
+	struct ll_filter *f = data;
+	ai_capture_hide(&f->cap);
 }
 
 static void ll_tick(void *data, float seconds)
@@ -321,6 +337,7 @@ struct obs_source_info myobs_ai_lowlight_filter = {
 	.get_defaults = ll_defaults,
 	.get_properties = ll_properties,
 	.video_render = ll_render,
+	.hide = ll_hide,
 	.video_tick = ll_tick,
 	.video_get_color_space = ll_get_color_space,
 };
