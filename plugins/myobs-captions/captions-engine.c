@@ -21,6 +21,8 @@
 
 #define IN_MAX_SECONDS 30
 #define VAD_FRAME_MS 20
+/* no speech for this long: the model (hundreds of MB) is unloaded, it loads again with the next speech */
+#define IDLE_UNLOAD_NS (300ULL * 1000000000ULL)
 
 struct fbuf {
 	float *data;
@@ -79,6 +81,7 @@ struct cap_engine {
 	size_t seg_len_last_run;
 	int stale_runs;
 	struct dstr last_partial;
+	uint64_t last_voice_ns;
 
 	volatile bool ready;
 };
@@ -179,6 +182,30 @@ static float frame_rms(const float *p, size_t n)
 	for (size_t i = 0; i < n; i++)
 		s += (double)p[i] * p[i];
 	return n ? (float)sqrt(s / (double)n) : 0.0f;
+}
+
+static bool has_voice(const float *p, size_t n, uint32_t rate, float th)
+{
+	const size_t frame = (size_t)rate * VAD_FRAME_MS / 1000;
+	if (!frame)
+		return false;
+	for (size_t off = 0; off + frame <= n; off += frame)
+		if (frame_rms(p + off, frame) > th)
+			return true;
+	return false;
+}
+
+static void unload_model(struct cap_engine *e)
+{
+	whisper_free(e->ctx);
+	e->ctx = NULL;
+	e->ready = false;
+	bfree(e->seg.data);
+	e->seg.data = NULL;
+	e->seg.len = e->seg.cap = 0;
+	e->seg_len_last_run = 0;
+	e->stale_runs = 0;
+	blog(LOG_INFO, "[myobs-captions] no speech for %d s, model unloaded", (int)(IDLE_UNLOAD_NS / 1000000000ULL));
 }
 
 static void run_whisper(struct cap_engine *e, struct dstr *out)
@@ -372,9 +399,14 @@ static void *worker(void *data)
 		const uint64_t end_ns = e->in_end_ns;
 		pthread_mutex_unlock(&e->mutex);
 
-		/* the model (hundreds of MB) loads with the first audio, not while the filter is idle */
-		if (local.len || e->seg.len)
+		/* the model (hundreds of MB) loads with the first speech, not while the source is silent or idle */
+		const uint64_t now = os_gettime_ns();
+		if (local.len && rate && has_voice(local.data, local.len, rate, e->wp.vad_threshold))
+			e->last_voice_ns = now;
+		if (e->last_voice_ns && now - e->last_voice_ns < IDLE_UNLOAD_NS)
 			ensure_model(e);
+		else if (e->ctx && !e->last_partial.len)
+			unload_model(e);
 		if (reset) {
 			e->seg.len = 0;
 			e->seg_len_last_run = 0;
@@ -388,6 +420,21 @@ static void *worker(void *data)
 		}
 		if (e->ctx && e->seg.len)
 			process(e);
+		else if (!e->ctx) {
+			/* no model (silent, or it could not load): keep a short lead-in, not all the audio */
+			const size_t keep = CAP_SAMPLE_RATE;
+			if (e->seg.len > keep) {
+				const size_t drop = e->seg.len - keep;
+				fbuf_drop_front(&e->seg, drop);
+				e->seg_start_ns += drop * (1000000000ULL / CAP_SAMPLE_RATE);
+			}
+		}
+		/* a long input burst (model loading) grew the local copy: do not keep it */
+		if (local.cap > (size_t)CAP_SAMPLE_RATE * 4 && local.len < local.cap / 4) {
+			bfree(local.data);
+			local.data = NULL;
+			local.len = local.cap = 0;
+		}
 	}
 
 	bfree(local.data);
