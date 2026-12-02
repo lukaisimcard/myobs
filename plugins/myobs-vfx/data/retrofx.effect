@@ -859,6 +859,9 @@ float4 PSCodec(VertData v_in) : TARGET
 			mean += c;
 			diff += abs(l - luma(pc));
 		}
+	/* sizes are in pixels of a 480 line tape picture, so the look holds at any resolution */
+	float k = max(dim.y / 480.0, 0.5);
+
 	}
 	mean /= 16.0;
 	diff /= 16.0;
@@ -892,8 +895,8 @@ float4 PSVHS(VertData v_in) : TARGET
 	float tf = floor(time * 30.0);
 
 	/* tracking: small per ln wobble */
-	uv.x += (hash12(float2(ln, tf)) - 0.5) * vh_track * 2.0 / dim.x;
-	uv.x += (vnoise(ypx * 0.02 + time * 2.0) - 0.5) * vh_track * 3.0 / dim.x;
+	uv.x += (hash12(float2(ln, tf)) - 0.5) * vh_track * 2.0 * k / dim.x;
+	uv.x += (vnoise(ypx * 0.02 / k + time * 2.0) - 0.5) * vh_track * 3.0 * k / dim.x;
 
 	/* tape wrinkle: a band of crumpled, shifted lines */
 	float wr = 0.0;
@@ -923,27 +926,36 @@ float4 PSVHS(VertData v_in) : TARGET
 	}
 
 	/* luma: slightly soft, chroma: low bandwidth smear with delay (VHS colour under) */
-	float2 px = float2(1.0 / dim.x, 0.0);
+	float2 px = float2(k / dim.x, 0.0);
 	float4 c0 = tex(uv);
 	float3 cc = unpre(c0).rgb;
-	float3 cl = unpre(tex(uv - px * 1.5)).rgb;
-	float3 cr = unpre(tex(uv + px * 1.5)).rgb;
-	float Y = lerp(luma(cc), (luma(cl) + luma(cc) * 2.0 + luma(cr)) * 0.25, vh_soft);
-	/* a touch of edge overshoot like a VHS sharpening circuit */
-	Y += (luma(cc) - (luma(cl) + luma(cr)) * 0.5) * 0.35 * vh_soft;
+	float s = 0.4 + vh_soft * 1.6;
+	float y0 = luma(cc);
+	float yn = luma(unpre(tex(uv - px * s)).rgb) + luma(unpre(tex(uv + px * s)).rgb);
+	float yw = luma(unpre(tex(uv - px * s * 2.5)).rgb) + luma(unpre(tex(uv + px * s * 2.5)).rgb);
+	float Y = lerp(y0, (y0 * 2.0 + yn * 1.5 + yw * 0.5) / 6.0, saturate(vh_soft * 2.0));
+	/* edge overshoot of the VHS sharpening circuit: halos next to hard edges */
+	Y += (yn - yw) * 0.35 * vh_soft;
 
+	/* colour under: chroma smears to the right of the luma and lags behind it */
 	float2 iq = float2(0.0, 0.0);
-	for (int k = -3; k <= 3; k++) {
-		float2 o = float2((float(k) * vh_bleed / 3.0 - vh_cshift) / dim.x, 0.0);
-		iq += rgb2yiq(unpre(texl(uv + o)).rgb).yz;
+	float wsum = 0.0;
+	for (int t = 0; t < 7; t++) {
+		float ft = float(t) / 6.0;
+		float w = exp(-ft * 1.6);
+		float2 o = float2((-vh_cshift - ft * vh_bleed) * k / dim.x, 0.0);
+		iq += rgb2yiq(unpre(texl(uv + o)).rgb).yz * w;
+		wsum += w;
 	}
-	iq = iq / 7.0 * vh_sat;
+	iq = iq / wsum * vh_sat;
 	/* chroma noise: slow horizontal streaks */
 	iq += (float2(vnoise(uv.x * 40.0 + ln * 7.0 + time * 50.0), vnoise(uv.x * 37.0 + ln * 3.0 + time * 43.0)) - 0.5) *
 	      vh_noise * 0.12;
 
-	float n = hash13(float3(v_in.uv * dim, tf)) - 0.5;
-	Y += n * vh_noise * 0.18 + wr * (hash12(float2(ln, tf + 5.0)) - 0.5) * 0.4;
+	/* luma noise: short horizontal streaks plus fine grain */
+	float n = hash13(float3(floor(v_in.uv.x * dim.x / (k * 3.0)), ln, tf)) * 0.6 +
+		  hash13(float3(v_in.uv * dim, tf)) * 0.4 - 0.5;
+	Y += n * vh_noise * 0.22 + wr * (hash12(float2(ln, tf + 5.0)) - 0.5) * 0.4;
 
 	float3 rgb = yiq2rgb(float3(Y, iq));
 
@@ -953,7 +965,7 @@ float4 PSVHS(VertData v_in) : TARGET
 
 	/* pop lines: short white dropouts */
 	if (vh_pop > 0.0) {
-		float pl = floor(ypx / 2.0);
+		float pl = floor(ypx / (2.0 * k));
 		float r = hash12(float2(pl, tf + 13.0));
 		if (r > 1.0 - vh_pop * 0.015) {
 			float x0 = hash12(float2(pl, tf + 17.0));
@@ -1123,9 +1135,10 @@ float4 PSAGlitch(VertData v_in) : TARGET
 {
 	float y = v_in.uv.y;
 	float n1 = fbm1(y * ag_w1.y + time * ag_w1.x);
-	float g1 = saturate((n1 - ag_w1.z) / max(1.0 - ag_w1.z, 0.001));
+	/* fbm rarely tops 0.85: reach full strength half way between the threshold and 1 */
+	float g1 = saturate((n1 - ag_w1.z) / max((1.0 - ag_w1.z) * 0.5, 0.001));
 	float n2 = fbm1(y * ag_w2.y - time * ag_w2.x + 37.0);
-	float g2 = saturate((n2 - ag_w2.z) / max(1.0 - ag_w2.z, 0.001));
+	float g2 = saturate((n2 - ag_w2.z) / max((1.0 - ag_w2.z) * 0.5, 0.001));
 	float g = saturate(g1 + g2 * ag_w2.w);
 
 	float ln = floor(y * dim.y);
@@ -1158,9 +1171,11 @@ float4 PSAGlitch(VertData v_in) : TARGET
 float4 PSPixelate(VertData v_in) : TARGET
 {
 	float ps = max(px_size, 1.0);
-	float2 p = v_in.uv * dim;
+	/* grid centred on the picture, so both edges get the same partial cells */
+	float2 org = dim * 0.5 - ps * 0.5;
+	float2 p = v_in.uv * dim - org;
 	float2 cell = floor(p / ps);
-	float2 center = (cell + 0.5) * ps / dim;
+	float2 center = ((cell + 0.5) * ps + org) / dim;
 	float4 c;
 	if (px_avg > 0.5) {
 		float2 o = ps * 0.25 / dim;

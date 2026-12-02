@@ -19,6 +19,7 @@
 
 #include "vfx-common.h"
 #include "vfx-audio.h"
+#include "vfx3d-common.h"
 
 enum rfx_kind {
 	RFX_CA,
@@ -427,6 +428,10 @@ struct rfx {
 	struct vfx_audio audio;
 	float ar_amount, ar_value;
 	bool ar_hit;
+
+	/* test hook: MYOBS_VFX3D_DUMP=<dir> dumps the output and logs gpu ms */
+	struct vfx3d_debug dbg;
+	gs_texrender_t *dbg_tr;
 };
 
 static const char *rfx_name(void *u)
@@ -726,6 +731,8 @@ static void rfx_destroy(void *data)
 	gs_texrender_destroy(f->tr_motion);
 	gs_texrender_destroy(f->tr_strip);
 	gs_texture_destroy(f->pal_tex);
+	gs_texrender_destroy(f->dbg_tr);
+	vfx3d_debug_free(&f->dbg);
 	shared_release();
 	obs_leave_graphics();
 	obs_weak_source_release(f->po_src);
@@ -748,6 +755,7 @@ static void *rfx_create(obs_data_t *settings, obs_source_t *context)
 	f->context = context;
 	f->seed = (float)(rand() % 1000) / 10.0f;
 	f->last_kind = RFX_COUNT;
+	vfx3d_debug_init(&f->dbg);
 	vfx_audio_init(&f->audio);
 	vfx_audio_set_owner(&f->audio, context);
 
@@ -826,6 +834,7 @@ static void vhs_tick(struct rfx *f, float dt, float a)
 static void rfx_tick(void *data, float seconds)
 {
 	struct rfx *f = data;
+	vfx3d_debug_tick(&f->dbg, seconds);
 	f->ar_hit = vfx_audio_tick(&f->audio, seconds, &f->ar_value);
 	const float a = f->ar_amount * f->ar_value;
 	f->tick_pending = true;
@@ -1492,10 +1501,8 @@ static void render_ntsc(struct rfx *f, uint32_t cx, uint32_t cy)
 	vfx_scratch_put(tr_in);
 }
 
-static void rfx_render(void *data, gs_effect_t *effect)
+static void rfx_render_inner(struct rfx *f)
 {
-	UNUSED_PARAMETER(effect);
-	struct rfx *f = data;
 	obs_source_t *target = obs_filter_get_target(f->context);
 	const uint32_t cx = target ? obs_source_get_base_width(target) : 0;
 	const uint32_t cy = target ? obs_source_get_base_height(target) : 0;
@@ -1567,6 +1574,36 @@ static void rfx_render(void *data, gs_effect_t *effect)
 }
 
 /* ------------------------------------------------------------------ */
+static void rfx_render(void *data, gs_effect_t *effect)
+{
+	UNUSED_PARAMETER(effect);
+	struct rfx *f = data;
+	obs_source_t *target = f->dbg.on ? obs_filter_get_target(f->context) : NULL;
+	const uint32_t cx = target ? obs_source_get_base_width(target) : 0;
+	const uint32_t cy = target ? obs_source_get_base_height(target) : 0;
+	if (!cx || !cy) {
+		rfx_render_inner(f);
+		return;
+	}
+	/* test hook: render into a texture so it can be timed and dumped */
+	if (!f->dbg_tr)
+		f->dbg_tr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	gs_texrender_reset(f->dbg_tr);
+	vfx3d_debug_begin(&f->dbg);
+	if (gs_texrender_begin(f->dbg_tr, cx, cy)) {
+		struct vec4 clear;
+		vec4_zero(&clear);
+		gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+		gs_ortho(0.0f, (float)cx, 0.0f, (float)cy, -100.0f, 100.0f);
+		rfx_render_inner(f);
+		gs_texrender_end(f->dbg_tr);
+	}
+	gs_texture_t *t = gs_texrender_get_texture(f->dbg_tr);
+	vfx3d_debug_end(&f->dbg, f->context, t, cx, cy);
+	if (t)
+		vfx_draw_texture(t, cx, cy);
+}
+
 /* properties                                                         */
 
 static obs_property_t *slider(obs_properties_t *props, const char *key, const char *text, double min, double max,
@@ -2070,9 +2107,9 @@ static void rfx_defaults(obs_data_t *s)
 	obs_data_set_default_int(s, "mx_bg", 0xFF000000);
 	obs_data_set_default_bool(s, "mx_mirror", true);
 
-	obs_data_set_default_double(s, "rc_scale", 2.0);
+	obs_data_set_default_double(s, "rc_scale", 3.0);
 	obs_data_set_default_double(s, "rc_levels", 32.0);
-	obs_data_set_default_double(s, "rc_quality", 55.0);
+	obs_data_set_default_double(s, "rc_quality", 40.0);
 	obs_data_set_default_double(s, "rc_skip", 30.0);
 	obs_data_set_default_int(s, "rc_key", 60);
 	obs_data_set_default_double(s, "rc_dither", 30.0);
