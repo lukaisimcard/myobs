@@ -7,6 +7,32 @@ uniform float multiplier;
 uniform texture2d mask;
 uniform float threshold;
 
+/* myobs: mask post-processing and compositing */
+uniform texture2d prev;       // temporal history mask (R16F)
+uniform texture2d srcimg;     // full resolution source color
+uniform texture2d bgtex;      // background (premultiplied) or masked blur (rgb*w, w)
+uniform texture2d blur_src;   // input of generic passes
+uniform float2 texel;         // 1 / full resolution
+uniform float2 proc_texel;    // 1 / inference resolution
+uniform float2 blur_dir;      // uv step per px along the blur axis
+uniform float blur_step;      // px between taps
+uniform float blur_taps;      // taps per side (<= 16)
+uniform float blur_tent;      // 0 = box, 1 = tent weights
+uniform float mask_lo;
+uniform float mask_hi;
+uniform float temporal;
+uniform float remap_center;
+uniform float remap_scale;
+uniform float refine;
+uniform float refine_radius;  // px
+uniform float4 bg_color;      // premultiplied, linear
+uniform float bg_mode;        // 0 none, 1 color, 2 texture, 3 masked blur
+uniform float2 bg_uvscale;
+uniform float lw_strength;
+uniform float lw_radius;      // px
+uniform float decon;
+uniform float decon_radius;   // px
+
 sampler_state texSampler {
 	Filter    = Linear;
 	AddressU  = Clamp;
@@ -52,10 +78,75 @@ FragPos VSConvertUnorm(uint id : VERTEXID)
 	return vert_out;
 }
 
+/* Fullscreen triangle with uv, for the post-processing passes */
+VertInOut VSFull(uint id : VERTEXID)
+{
+	float idHigh = float(id >> 1);
+	float idLow = float(id & uint(1));
+
+	VertInOut vert_out;
+	vert_out.pos = float4(idHigh * 4.0 - 1.0, idLow * 4.0 - 1.0, 0.0, 1.0);
+	vert_out.uv = float2(idHigh * 2.0, 1.0 - idLow * 2.0);
+	return vert_out;
+}
+
+float2 Ring(int i)
+{
+	float a = float(i) * 0.78539816;
+	return float2(cos(a), sin(a));
+}
+
+float4 BgSample(float2 uv)
+{
+	if (bg_mode < 1.5)
+		return bg_color;
+	float4 t = bgtex.Sample(texSampler, (uv - 0.5) * bg_uvscale + 0.5);
+	if (bg_mode < 2.5)
+		return t;
+	return float4(t.rgb / max(t.a, 0.0001), 1.0);
+}
+
 float4 Mask(FragData f_in)
 {
-	float4 rgba = image.Sample(texSampler, f_in.uv);
-	rgba *= smoothstep(threshold - 0.1,threshold,mask.Sample(texSampler, f_in.uv).a);
+	float2 uv = f_in.uv;
+	float4 rgba = image.Sample(texSampler, uv);
+	float m = mask.Sample(texSampler, uv).r;
+
+	/* Edge decontamination: remove the background color estimated from
+	 * nearby background pixels: F = (I - (1 - a) B) / a */
+	if (decon > 0.0 && m > 0.004 && m < 0.996) {
+		float3 bsum = float3(0.0, 0.0, 0.0);
+		float wsum = 0.0;
+		for (int i = 0; i < 8; i++) {
+			float2 o = Ring(i) * decon_radius * texel;
+			float mm = 1.0 - mask.Sample(texSampler, uv + o).r;
+			float w = mm * mm;
+			bsum += srcimg.Sample(texSampler, uv + o).rgb * w;
+			wsum += w;
+		}
+		if (wsum > 0.05) {
+			float3 B = bsum / wsum;
+			float3 F = max((rgba.rgb - (1.0 - m) * B) / max(m, 0.2), 0.0);
+			rgba.rgb = lerp(rgba.rgb, F, decon);
+		}
+	}
+
+	rgba *= m;
+
+	if (bg_mode > 0.5) {
+		if (lw_strength > 0.0 && m > 0.004) {
+			float cov = 0.0;
+			float3 bsum = float3(0.0, 0.0, 0.0);
+			for (int i = 0; i < 8; i++) {
+				float2 o = Ring(i) * lw_radius * texel;
+				cov += mask.Sample(texSampler, uv + o).r;
+				bsum += BgSample(uv + o).rgb;
+			}
+			float wrap = saturate(1.0 - cov * 0.125) * lw_strength;
+			rgba.rgb = lerp(rgba.rgb, bsum * 0.125 * m, wrap);
+		}
+		rgba += BgSample(uv) * (1.0 - rgba.a);
+	}
 	return rgba;
 }
 
@@ -91,16 +182,17 @@ float4 PSMaskMultiplyTonemap(FragData f_in) : TARGET
 	return rgba;
 }
 
+/* Conversion to the inference texture, optionally downscaled (bilinear) */
 float4 PSConvertUnorm(FragPos f_in) : TARGET
 {
-	float4 rgba = image.Load(int3(f_in.pos.xy, 0));
+	float4 rgba = image.Sample(texSampler, f_in.pos.xy * proc_texel);
 	rgba.rgb = srgb_linear_to_nonlinear(rgba.rgb);
 	return rgba;
 }
 
 float4 PSConvertUnormTonemap(FragPos f_in) : TARGET
 {
-	float4 rgba = image.Load(int3(f_in.pos.xy, 0));
+	float4 rgba = image.Sample(texSampler, f_in.pos.xy * proc_texel);
 	rgba.rgb = rec709_to_rec2020(rgba.rgb);
 	rgba.rgb = reinhard(rgba.rgb);
 	rgba.rgb = rec2020_to_rec709(rgba.rgb);
@@ -110,13 +202,101 @@ float4 PSConvertUnormTonemap(FragPos f_in) : TARGET
 
 float4 PSConvertUnormMultiplyTonemap(FragPos f_in) : TARGET
 {
-	float4 rgba = image.Load(int3(f_in.pos.xy, 0));
+	float4 rgba = image.Sample(texSampler, f_in.pos.xy * proc_texel);
 	rgba.rgb *= multiplier;
 	rgba.rgb = rec709_to_rec2020(rgba.rgb);
 	rgba.rgb = reinhard(rgba.rgb);
 	rgba.rgb = rec2020_to_rec709(rgba.rgb);
 	rgba.rgb = srgb_linear_to_nonlinear(rgba.rgb);
 	return rgba;
+}
+
+/* Raw AI mask -> threshold/contrast -> adaptive temporal smoothing */
+float4 PSPrep(VertInOut v_in) : TARGET
+{
+	float m = smoothstep(mask_lo, mask_hi, mask.Sample(texSampler, v_in.uv).a);
+	if (temporal > 0.0) {
+		float p = prev.Sample(texSampler, v_in.uv).r;
+		/* less smoothing on large changes (motion) to avoid ghosting */
+		float t = temporal * saturate(1.0 - abs(m - p) * 1.5);
+		m = lerp(m, p, t);
+	}
+	return float4(m, m, m, m);
+}
+
+/* Color-aware edge refinement (joint bilateral filter guided by the image) */
+float4 PSRefine(VertInOut v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float c = blur_src.Sample(texSampler, uv).r;
+	float2 r = refine_radius * texel;
+	float a0 = blur_src.Sample(texSampler, uv + float2(r.x, r.y)).r;
+	float a1 = blur_src.Sample(texSampler, uv + float2(-r.x, r.y)).r;
+	float a2 = blur_src.Sample(texSampler, uv + float2(r.x, -r.y)).r;
+	float a3 = blur_src.Sample(texSampler, uv + float2(-r.x, -r.y)).r;
+	float mn = min(min(min(a0, a1), min(a2, a3)), c);
+	float mx = max(max(max(a0, a1), max(a2, a3)), c);
+	if (mx < 0.004 || mn > 0.996)
+		return float4(c, c, c, c);
+
+	float3 ic = sqrt(max(srcimg.Sample(texSampler, uv).rgb, 0.0));
+	float sum = 0.0;
+	float ws = 0.0;
+	for (int j = -2; j <= 2; j++) {
+		for (int i = -2; i <= 2; i++) {
+			float2 o = float2(float(i), float(j)) * 0.5 * r;
+			float3 d = sqrt(max(srcimg.Sample(texSampler, uv + o).rgb, 0.0)) - ic;
+			float w = exp(-dot(d, d) * 60.0 - float(i * i + j * j) * 0.15);
+			sum += blur_src.Sample(texSampler, uv + o).r * w;
+			ws += w;
+		}
+	}
+	float m = lerp(c, sum / ws, refine);
+	return float4(m, m, m, m);
+}
+
+float4 Blur(float2 uv)
+{
+	float wc = lerp(1.0, blur_taps + 1.0, blur_tent);
+	float4 sum = blur_src.Sample(texSampler, uv) * wc;
+	float ws = wc;
+	for (int i = 1; i <= 16; i++) {
+		if (float(i) > blur_taps)
+			break;
+		float w = lerp(1.0, blur_taps + 1.0 - float(i), blur_tent);
+		float2 o = blur_dir * (float(i) * blur_step);
+		sum += (blur_src.Sample(texSampler, uv + o) + blur_src.Sample(texSampler, uv - o)) * w;
+		ws += 2.0 * w;
+	}
+	return sum / ws;
+}
+
+float4 PSBlur(VertInOut v_in) : TARGET
+{
+	return Blur(v_in.uv);
+}
+
+/* Second feather pass: blur, then move the 0.5 contour (erode/expand) and
+ * set the edge width (feather) */
+float4 PSBlurRemap(VertInOut v_in) : TARGET
+{
+	float m = saturate((Blur(v_in.uv).r - remap_center) * remap_scale + 0.5);
+	return float4(m, m, m, m);
+}
+
+/* Quarter resolution background with the person weighted out */
+float4 PSBgDown(VertInOut v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 o = texel;
+	float3 c = srcimg.Sample(texSampler, uv + float2(-o.x, -o.y)).rgb +
+		   srcimg.Sample(texSampler, uv + float2(o.x, -o.y)).rgb +
+		   srcimg.Sample(texSampler, uv + float2(-o.x, o.y)).rgb +
+		   srcimg.Sample(texSampler, uv + float2(o.x, o.y)).rgb;
+	float m = mask.Sample(texSampler, uv + float2(-o.x, -o.y)).r + mask.Sample(texSampler, uv + float2(o.x, -o.y)).r +
+		  mask.Sample(texSampler, uv + float2(-o.x, o.y)).r + mask.Sample(texSampler, uv + float2(o.x, o.y)).r;
+	float w = 1.0 - m * 0.25 + 0.02;
+	return float4(c * 0.25 * w, w);
 }
 
 technique Draw
@@ -179,5 +359,50 @@ technique ConvertUnormMultiplyTonemap
 	{
 		vertex_shader = VSConvertUnorm(id);
 		pixel_shader  = PSConvertUnormMultiplyTonemap(f_in);
+	}
+}
+
+technique Prep
+{
+	pass
+	{
+		vertex_shader = VSFull(id);
+		pixel_shader  = PSPrep(v_in);
+	}
+}
+
+technique Refine
+{
+	pass
+	{
+		vertex_shader = VSFull(id);
+		pixel_shader  = PSRefine(v_in);
+	}
+}
+
+technique Blur
+{
+	pass
+	{
+		vertex_shader = VSFull(id);
+		pixel_shader  = PSBlur(v_in);
+	}
+}
+
+technique BlurRemap
+{
+	pass
+	{
+		vertex_shader = VSFull(id);
+		pixel_shader  = PSBlurRemap(v_in);
+	}
+}
+
+technique BgDown
+{
+	pass
+	{
+		vertex_shader = VSFull(id);
+		pixel_shader  = PSBgDown(v_in);
 	}
 }

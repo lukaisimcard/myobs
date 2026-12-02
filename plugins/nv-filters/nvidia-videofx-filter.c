@@ -1,5 +1,10 @@
 #include <obs-module.h>
 #include <util/threading.h>
+#include <util/bmem.h>
+#include <util/platform.h>
+#include <stdlib.h>
+#include <graphics/image-file.h>
+#include <graphics/vec4.h>
 #include <dxgi.h>
 #include <d3d11.h>
 #include <d3d11_1.h>
@@ -40,6 +45,24 @@
 #define TEXT_PROCESSING MT_("Nvvfx.Method.Greenscreen.Processing")
 #define TEXT_PROCESSING_HINT MT_("Nvvfx.Method.Greenscreen.Processing.Hint")
 
+/* myobs: mask post-processing & compositing (background removal only) */
+#define S_PROC_SCALE "myobs_proc_scale"
+#define S_MASK_SOFT "myobs_mask_softness"
+#define S_TEMPORAL "myobs_temporal"
+#define S_REFINE "myobs_refine"
+#define S_FEATHER "myobs_feather"
+#define S_EXPAND "myobs_expand"
+#define S_DECON "myobs_decontaminate"
+#define S_BG_MODE "myobs_bg_mode"
+#define S_BG_COLOR "myobs_bg_color"
+#define S_BG_BLUR "myobs_bg_blur"
+#define S_BG_IMAGE "myobs_bg_image"
+#define S_BG_SOURCE "myobs_bg_source"
+#define S_LIGHTWRAP "myobs_light_wrap"
+#define S_LIGHTWRAP_RADIUS "myobs_light_wrap_radius"
+
+enum myobs_bg_mode { BG_NONE, BG_COLOR, BG_BLUR, BG_IMAGE, BG_SOURCE };
+
 /* Blur & background blur FX */
 #define S_STRENGTH "intensity"
 #define S_STRENGTH_DEFAULT 0.5
@@ -50,6 +73,17 @@ enum nvvfx_fx_id { S_FX_AIGS, S_FX_BLUR, S_FX_BG_BLUR };
 bool nvvfx_loaded = false;
 
 /* clang-format off */
+struct myobs_prof {
+	gs_timer_range_t *range[4];
+	gs_timer_t *timer[4];
+	gs_timer_t *pp_timer[4];
+	bool used[4];
+	bool pp_used[4];
+	int idx, cur;
+	double gpu_sum, cpu_sum, pp_sum;
+	int n, cpu_n;
+};
+
 struct nvvfx_data {
 	obs_source_t *context;
 	bool images_allocated;
@@ -101,6 +135,53 @@ struct nvvfx_data {
 	NvCVImage *blur_dst_img;     // dst img initialized from d3d11 texture (RGBA, chunky, u8)
 	gs_texture_t *blur_texture;
 	gs_eparam_t *blur_param;
+
+	/* myobs: inference resolution (AIGS may run below source resolution) */
+	uint32_t proc_width;
+	uint32_t proc_height;
+	float proc_scale;
+	bool size_warned;
+
+	/* myobs: mask post-processing, all at source resolution (R16F) */
+	gs_texrender_t *mask_hist[2];
+	int hist_cur;
+	bool hist_valid;
+	gs_texrender_t *mask_refine;
+	gs_texrender_t *mask_fh;
+	gs_texrender_t *mask_fv;
+	gs_texture_t *final_mask;
+	bool mask_updated;
+	volatile bool pp_dirty;
+	float mask_soft, temporal, refine, feather, expand, decon;
+
+	/* myobs: background */
+	int bg_mode;
+	struct vec4 bg_color;
+	float bg_blur;
+	float lw_strength, lw_radius;
+	gs_texrender_t *bg_down;
+	gs_texrender_t *bg_tmp;
+	gs_texrender_t *bg_src_render;
+	gs_texture_t *bg_texture; /* texture used by the current frame */
+	float bg_uvscale[2];
+	gs_image_file_ex_t bg_image;
+	char *bg_image_path;
+	pthread_mutex_t bg_mutex;
+	char *bg_source_name;  /* guarded by bg_mutex */
+	bool bg_source_dirty;  /* guarded by bg_mutex */
+	uint32_t bg_retry;
+	obs_weak_source_t *bg_weak; /* graphics thread only */
+	obs_source_t *bg_showing;   /* graphics thread only, inc_showing held */
+	bool rendering_bg;
+	struct myobs_prof *prof;
+
+	struct {
+		gs_eparam_t *prev, *srcimg, *bgtex, *blur_src, *texel, *proc_texel;
+		gs_eparam_t *blur_dir, *blur_step, *blur_taps, *blur_tent;
+		gs_eparam_t *mask_lo, *mask_hi, *temporal, *remap_center, *remap_scale;
+		gs_eparam_t *refine, *refine_radius, *bg_color, *bg_mode, *bg_uvscale;
+		gs_eparam_t *lw_strength, *lw_radius, *decon, *decon_radius;
+	} p;
 };
 /* clang-format on */
 
@@ -122,11 +203,72 @@ static const char *nv_background_blur_filter_name(void *unused)
 	return obs_module_text("Nvvfx.Method.BackgroundBlurFilter");
 }
 
+/* myobs: settings of the mask post-processing and background (AIGS only).
+ * Called from the UI thread; image (re)loading enters graphics so it can't
+ * race with rendering. */
+static void myobs_update(struct nvvfx_data *filter, obs_data_t *settings)
+{
+	int scale = (int)obs_data_get_int(settings, S_PROC_SCALE);
+	filter->proc_scale = (float)(scale < 25 ? 25 : scale > 100 ? 100 : scale) / 100.0f;
+	filter->mask_soft = (float)obs_data_get_double(settings, S_MASK_SOFT);
+	filter->temporal = (float)obs_data_get_double(settings, S_TEMPORAL);
+	filter->refine = (float)obs_data_get_double(settings, S_REFINE);
+	filter->feather = (float)obs_data_get_double(settings, S_FEATHER);
+	filter->expand = (float)obs_data_get_double(settings, S_EXPAND);
+	filter->decon = (float)obs_data_get_double(settings, S_DECON);
+	filter->bg_mode = (int)obs_data_get_int(settings, S_BG_MODE);
+	filter->bg_blur = (float)obs_data_get_double(settings, S_BG_BLUR);
+	filter->lw_strength = (float)obs_data_get_double(settings, S_LIGHTWRAP);
+	filter->lw_radius = (float)obs_data_get_double(settings, S_LIGHTWRAP_RADIUS);
+
+	struct vec4 c;
+	vec4_from_rgba_srgb(&c, (uint32_t)obs_data_get_int(settings, S_BG_COLOR));
+	c.x *= c.w;
+	c.y *= c.w;
+	c.z *= c.w;
+	filter->bg_color = c;
+
+	/* background image: loaded only while selected */
+	const char *want = filter->bg_mode == BG_IMAGE ? obs_data_get_string(settings, S_BG_IMAGE) : "";
+	if (!want)
+		want = "";
+	if (strcmp(want, filter->bg_image_path ? filter->bg_image_path : "") != 0) {
+		gs_image_file_ex_t img = {0};
+		if (*want)
+			gs_image_file_ex_init(&img, want, GS_IMAGE_ALPHA_PREMULTIPLY_SRGB);
+		obs_enter_graphics();
+		if (*want)
+			gs_image_file_ex_init_texture(&img);
+		gs_image_file_ex_free(&filter->bg_image);
+		filter->bg_image = img;
+		obs_leave_graphics();
+		bfree(filter->bg_image_path);
+		filter->bg_image_path = bstrdup(want);
+	}
+
+	/* background source: resolved on the graphics thread (tick) */
+	const char *name = filter->bg_mode == BG_SOURCE ? obs_data_get_string(settings, S_BG_SOURCE) : "";
+	if (!name)
+		name = "";
+	pthread_mutex_lock(&filter->bg_mutex);
+	if (strcmp(name, filter->bg_source_name ? filter->bg_source_name : "") != 0) {
+		bfree(filter->bg_source_name);
+		filter->bg_source_name = bstrdup(name);
+		filter->bg_source_dirty = true;
+	}
+	pthread_mutex_unlock(&filter->bg_mutex);
+
+	os_atomic_set_bool(&filter->pp_dirty, true);
+}
+
 static void nvvfx_filter_update(void *data, obs_data_t *settings)
 {
 	struct nvvfx_data *filter = (struct nvvfx_data *)data;
 	NvCV_Status vfxErr;
 	enum nvvfx_fx_id id = filter->filter_id;
+
+	if (id == S_FX_AIGS)
+		myobs_update(filter, settings);
 
 	filter->threshold = (float)obs_data_get_double(settings, S_THRESHOLDFX);
 	filter->processing_interval = (int)obs_data_get_int(settings, S_PROCESSING);
@@ -154,11 +296,41 @@ static void nvvfx_filter_actual_destroy(void *data)
 {
 	struct nvvfx_data *filter = (struct nvvfx_data *)data;
 	if (!nvvfx_loaded) {
+		pthread_mutex_destroy(&filter->bg_mutex);
 		bfree(filter);
 		return;
 	}
 
 	os_atomic_set_bool(&filter->processing_stop, true);
+
+	/* myobs resources */
+	obs_enter_graphics();
+	for (int i = 0; i < 2; i++)
+		gs_texrender_destroy(filter->mask_hist[i]);
+	gs_texrender_destroy(filter->mask_refine);
+	gs_texrender_destroy(filter->mask_fh);
+	gs_texrender_destroy(filter->mask_fv);
+	gs_texrender_destroy(filter->bg_down);
+	gs_texrender_destroy(filter->bg_tmp);
+	gs_texrender_destroy(filter->bg_src_render);
+	gs_image_file_ex_free(&filter->bg_image);
+	if (filter->prof) {
+		for (int i = 0; i < 4; i++) {
+			gs_timer_range_destroy(filter->prof->range[i]);
+			gs_timer_destroy(filter->prof->timer[i]);
+			gs_timer_destroy(filter->prof->pp_timer[i]);
+		}
+		bfree(filter->prof);
+	}
+	obs_leave_graphics();
+	if (filter->bg_showing) {
+		obs_source_dec_showing(filter->bg_showing);
+		obs_source_release(filter->bg_showing);
+	}
+	obs_weak_source_release(filter->bg_weak);
+	bfree(filter->bg_image_path);
+	bfree(filter->bg_source_name);
+	pthread_mutex_destroy(&filter->bg_mutex);
 
 	if (filter->images_allocated) {
 		obs_enter_graphics();
@@ -288,6 +460,10 @@ static void nvvfx_logger_callback(void *data, const char *msg)
 static void *nvvfx_filter_create(obs_data_t *settings, obs_source_t *context, enum nvvfx_fx_id id)
 {
 	struct nvvfx_data *filter = (struct nvvfx_data *)bzalloc(sizeof(*filter));
+	pthread_mutex_init(&filter->bg_mutex, NULL);
+	filter->proc_scale = 1.0f;
+	if (id == S_FX_AIGS && getenv("MYOBS_NV_PROFILE"))
+		filter->prof = bzalloc(sizeof(struct myobs_prof));
 	if (!nvvfx_loaded) {
 		nvvfx_filter_destroy(filter);
 		return NULL;
@@ -337,6 +513,34 @@ static void *nvvfx_filter_create(obs_data_t *settings, obs_source_t *context, en
 		filter->mask_param = gs_effect_get_param_by_name(filter->effect, "mask");
 		filter->image_param = gs_effect_get_param_by_name(filter->effect, "image");
 		filter->multiplier_param = gs_effect_get_param_by_name(filter->effect, "multiplier");
+		if (id == S_FX_AIGS) {
+#define GETP(n) filter->p.n = gs_effect_get_param_by_name(filter->effect, #n)
+			GETP(prev);
+			GETP(srcimg);
+			GETP(bgtex);
+			GETP(blur_src);
+			GETP(texel);
+			GETP(proc_texel);
+			GETP(blur_dir);
+			GETP(blur_step);
+			GETP(blur_taps);
+			GETP(blur_tent);
+			GETP(mask_lo);
+			GETP(mask_hi);
+			GETP(temporal);
+			GETP(remap_center);
+			GETP(remap_scale);
+			GETP(refine);
+			GETP(refine_radius);
+			GETP(bg_color);
+			GETP(bg_mode);
+			GETP(bg_uvscale);
+			GETP(lw_strength);
+			GETP(lw_radius);
+			GETP(decon);
+			GETP(decon_radius);
+#undef GETP
+		}
 	}
 	obs_leave_graphics();
 
@@ -436,8 +640,8 @@ static void nvvfx_filter_reset(void *data, calldata_t *calldata)
 static bool create_alpha_texture(struct nvvfx_data *filter)
 {
 	NvCV_Status vfxErr;
-	uint32_t width = filter->width;
-	uint32_t height = filter->height;
+	uint32_t width = filter->proc_width;
+	uint32_t height = filter->proc_height;
 
 	/* 1. create alpha texture */
 	if (filter->alpha_texture) {
@@ -466,8 +670,8 @@ static bool create_alpha_texture(struct nvvfx_data *filter)
 static bool create_blur_texture(struct nvvfx_data *filter)
 {
 	NvCV_Status vfxErr;
-	uint32_t width = filter->width;
-	uint32_t height = filter->height;
+	uint32_t width = filter->proc_width;
+	uint32_t height = filter->proc_height;
 
 	/* 1. Create blur texture */
 	if (filter->blur_texture) {
@@ -515,8 +719,8 @@ static bool create_texrenders(struct nvvfx_data *filter)
 
 static bool init_blur_images(struct nvvfx_data *filter)
 {
-	uint32_t width = filter->width;
-	uint32_t height = filter->height;
+	uint32_t width = filter->proc_width;
+	uint32_t height = filter->proc_height;
 	enum nvvfx_fx_id id = filter->filter_id;
 
 	/* 1. Create and allocate Blur BGR NvCVimage (blur FX dst) */
@@ -551,8 +755,14 @@ static bool init_blur_images(struct nvvfx_data *filter)
 static void init_images(struct nvvfx_data *filter)
 {
 	NvCV_Status vfxErr;
-	uint32_t width = filter->width;
-	uint32_t height = filter->height;
+	/* NV images run at the inference resolution (equal to the source
+	 * resolution unless AIGS processes at a lower resolution) */
+	uint32_t width = filter->proc_width;
+	uint32_t height = filter->proc_height;
+
+	filter->final_mask = NULL;
+	filter->hist_valid = false;
+	filter->bg_texture = NULL;
 
 	/* 1. Create alpha texture & associated NvCVImage */
 	if (filter->filter_id == S_FX_BG_BLUR || filter->filter_id == S_FX_AIGS) {
@@ -594,10 +804,10 @@ static void init_images(struct nvvfx_data *filter)
 	if (filter->filter_id == S_FX_BG_BLUR || filter->filter_id == S_FX_AIGS) {
 		NvVFX_SetImage(filter->handle, NVVFX_INPUT_IMAGE, filter->BGR_src_img);
 		NvVFX_SetImage(filter->handle, NVVFX_OUTPUT_IMAGE, filter->A_dst_img);
-		if (filter->width)
-			NvVFX_SetU32(filter->handle, NVVFX_MAX_INPUT_WIDTH, filter->width);
-		if (filter->height)
-			NvVFX_SetU32(filter->handle, NVVFX_MAX_INPUT_HEIGHT, filter->height);
+		if (width)
+			NvVFX_SetU32(filter->handle, NVVFX_MAX_INPUT_WIDTH, width);
+		if (height)
+			NvVFX_SetU32(filter->handle, NVVFX_MAX_INPUT_HEIGHT, height);
 		vfxErr = NvVFX_Load(filter->handle);
 		if (NVCV_SUCCESS != vfxErr)
 			error("Error loading AI Greenscreen FX %i", vfxErr);
@@ -648,6 +858,8 @@ static bool process_texture(struct nvvfx_data *filter)
 			error("Error running the AIGS FX; error %i: %s", vfxErr, errString);
 			if (vfxErr == NVCV_ERR_CUDA)
 				nvvfx_filter_reset(filter, NULL);
+		} else {
+			filter->mask_updated = true;
 		}
 
 		/* 4. Map dst alpha texture before transfer from dst img provided by AIGS FX */
@@ -725,6 +937,51 @@ static struct obs_source_frame *nvvfx_filter_video(void *data, struct obs_source
 	return frame;
 }
 
+/* myobs: background source management (graphics thread) */
+static void myobs_bg_source_release(struct nvvfx_data *filter)
+{
+	if (filter->bg_showing) {
+		obs_source_dec_showing(filter->bg_showing);
+		obs_source_release(filter->bg_showing);
+		filter->bg_showing = NULL;
+	}
+}
+
+static void myobs_bg_source_tick(struct nvvfx_data *filter, obs_source_t *parent)
+{
+	pthread_mutex_lock(&filter->bg_mutex);
+	/* also retry (about once a second) while the named source does not exist yet */
+	if (filter->bg_source_dirty || (!filter->bg_weak && filter->bg_source_name && *filter->bg_source_name &&
+					++filter->bg_retry % 60 == 0)) {
+		filter->bg_source_dirty = false;
+		obs_weak_source_release(filter->bg_weak);
+		filter->bg_weak = NULL;
+		if (filter->bg_source_name && *filter->bg_source_name) {
+			obs_source_t *s = obs_get_source_by_name(filter->bg_source_name);
+			if (s) {
+				filter->bg_weak = obs_source_get_weak_source(s);
+				obs_source_release(s);
+			}
+		}
+	}
+	pthread_mutex_unlock(&filter->bg_mutex);
+
+	obs_source_t *s = filter->bg_mode == BG_SOURCE && filter->bg_weak ? obs_weak_source_get_source(filter->bg_weak)
+										  : NULL;
+	if (s == parent) {
+		obs_source_release(s);
+		s = NULL;
+	}
+	if (s != filter->bg_showing) {
+		myobs_bg_source_release(filter);
+		if (s) {
+			filter->bg_showing = obs_source_get_ref(s);
+			obs_source_inc_showing(filter->bg_showing);
+		}
+	}
+	obs_source_release(s);
+}
+
 static void nvvfx_filter_tick(void *data, float t)
 {
 	UNUSED_PARAMETER(t);
@@ -754,15 +1011,41 @@ static void nvvfx_filter_tick(void *data, float t)
 	if (filter->filter_id != S_FX_BLUR) {
 		filter->target_valid = cx >= 512 && cy >= 288;
 		if (!filter->target_valid) {
-			error("Size must be larger than (512,288)");
+			if (!filter->size_warned)
+				error("Size must be larger than (512,288)");
+			filter->size_warned = true;
 			return;
+		}
+		filter->size_warned = false;
+	}
+
+	/* myobs: zero cost while the source is not shown anywhere */
+	obs_source_t *parent = obs_filter_get_parent(filter->context);
+	if (parent && !obs_source_showing(parent)) {
+		myobs_bg_source_release(filter);
+		return;
+	}
+
+	/* myobs: optional lower inference resolution (never below SDK min) */
+	uint32_t pw = cx, ph = cy;
+	if (filter->filter_id == S_FX_AIGS && filter->proc_scale < 0.999f) {
+		float s = filter->proc_scale;
+		s = fmaxf(s, 512.0f / (float)cx);
+		s = fmaxf(s, 288.0f / (float)cy);
+		if (s < 0.999f) {
+			pw = (uint32_t)((float)cx * s + 0.5f);
+			ph = (uint32_t)((float)cy * s + 0.5f);
+			pw = pw < 512 ? 512 : pw;
+			ph = ph < 288 ? 288 : ph;
 		}
 	}
 
-	if (cx != filter->width || cy != filter->height) {
+	if (cx != filter->width || cy != filter->height || pw != filter->proc_width || ph != filter->proc_height) {
 		filter->images_allocated = false;
 		filter->width = cx;
 		filter->height = cy;
+		filter->proc_width = pw;
+		filter->proc_height = ph;
 	}
 	if (!filter->images_allocated) {
 		obs_enter_graphics();
@@ -770,6 +1053,9 @@ static void nvvfx_filter_tick(void *data, float t)
 		obs_leave_graphics();
 		filter->initial_render = false;
 	}
+
+	if (filter->filter_id == S_FX_AIGS)
+		myobs_bg_source_tick(filter, parent);
 
 	filter->processed_frame = false;
 }
@@ -815,6 +1101,251 @@ static const char *get_tech_name_and_multiplier(enum gs_color_space current_spac
 	return tech_name;
 }
 
+/* ---------------- myobs: mask post-processing & background ---------------- */
+
+static inline gs_texrender_t *myobs_tr(gs_texrender_t **tr, enum gs_color_format fmt)
+{
+	if (!*tr)
+		*tr = gs_texrender_create(fmt, GS_ZS_NONE);
+	return *tr;
+}
+
+/* One fullscreen-triangle pass into a texrender (textures are only
+ * re-created by libobs when the size changes) */
+static gs_texture_t *myobs_pass(struct nvvfx_data *filter, gs_texrender_t *tr, uint32_t w, uint32_t h,
+				const char *tech)
+{
+	gs_texrender_reset(tr);
+	if (!gs_texrender_begin(tr, w, h))
+		return NULL;
+	gs_ortho(0.0f, (float)w, 0.0f, (float)h, -100.0f, 100.0f);
+	gs_load_vertexbuffer(NULL);
+	gs_load_indexbuffer(NULL);
+	while (gs_effect_loop(filter->effect, tech))
+		gs_draw(GS_TRIS, 0, 3);
+	gs_texrender_end(tr);
+	return gs_texrender_get_texture(tr);
+}
+
+static void myobs_set_blur(struct nvvfx_data *filter, gs_texture_t *src, float radius_px, float dx, float dy,
+			   bool tent)
+{
+	float taps = ceilf(radius_px);
+	taps = taps < 1.0f ? 1.0f : taps > 16.0f ? 16.0f : taps;
+	struct vec2 dir;
+	vec2_set(&dir, dx, dy);
+	gs_effect_set_texture(filter->p.blur_src, src);
+	gs_effect_set_vec2(filter->p.blur_dir, &dir);
+	gs_effect_set_float(filter->p.blur_step, radius_px / taps);
+	gs_effect_set_float(filter->p.blur_taps, taps);
+	gs_effect_set_float(filter->p.blur_tent, tent ? 1.0f : 0.0f);
+}
+
+/* Runs only when a new AI mask arrived or settings changed:
+ * threshold/contrast + temporal -> color-aware refine -> erode/expand + feather */
+static void myobs_process_mask(struct nvvfx_data *filter, bool fresh)
+{
+	const uint32_t w = filter->width, h = filter->height;
+	gs_texture_t *src = gs_texrender_get_texture(filter->render);
+	struct vec2 texel;
+	vec2_set(&texel, 1.0f / (float)w, 1.0f / (float)h);
+
+	gs_blend_state_push();
+	gs_enable_blending(false);
+	const bool prev_srgb = gs_framebuffer_srgb_enabled();
+	gs_enable_framebuffer_srgb(false);
+
+	/* note: every technique end clears all effect params, so each pass
+	 * sets everything it reads right before drawing */
+
+	/* 1. threshold/contrast + adaptive temporal smoothing (ping-pong) */
+	const int cur = filter->hist_cur ^ 1;
+	const bool use_prev = fresh && filter->hist_valid && filter->temporal > 0.0f;
+	float hi = fminf(filter->threshold, 0.95f);
+	float lo = hi - fmaxf(filter->mask_soft, 0.005f);
+	gs_effect_set_texture(filter->mask_param, filter->alpha_texture);
+	gs_effect_set_texture(filter->p.prev,
+			      use_prev ? gs_texrender_get_texture(filter->mask_hist[filter->hist_cur]) : NULL);
+	gs_effect_set_float(filter->p.mask_lo, lo);
+	gs_effect_set_float(filter->p.mask_hi, hi);
+	gs_effect_set_float(filter->p.temporal, use_prev ? filter->temporal : 0.0f);
+	gs_texture_t *m = myobs_pass(filter, myobs_tr(&filter->mask_hist[cur], GS_R16F), w, h, "Prep");
+	if (!m)
+		goto done;
+	if (fresh || !filter->hist_valid) {
+		filter->hist_cur = cur;
+		filter->hist_valid = true;
+	}
+
+	/* 2. color-aware edge refinement, also upsamples low-res inference */
+	if (filter->refine > 0.0f) {
+		float up = (float)w / (float)filter->proc_width;
+		gs_effect_set_texture(filter->p.blur_src, m);
+		gs_effect_set_vec2(filter->p.texel, &texel);
+		gs_effect_set_texture_srgb(filter->p.srcimg, src);
+		gs_effect_set_float(filter->p.refine, filter->refine);
+		gs_effect_set_float(filter->p.refine_radius, fmaxf(3.0f, 2.0f * up));
+		gs_texture_t *r = myobs_pass(filter, myobs_tr(&filter->mask_refine, GS_R16F), w, h, "Refine");
+		if (r)
+			m = r;
+	}
+
+	/* 3. erode/expand + feather: box blur gives a linear ramp of width 2R
+	 * around the edge, then the 0.5 contour is moved by E px and the ramp
+	 * is rescaled to 2F px */
+	if (filter->feather > 0.0f || filter->expand != 0.0f) {
+		const float F = fmaxf(filter->feather, 0.5f);
+		const float E = filter->expand;
+		const float R = F + fabsf(E);
+		myobs_set_blur(filter, m, R, texel.x, 0.0f, false);
+		gs_texture_t *fh = myobs_pass(filter, myobs_tr(&filter->mask_fh, GS_R16F), w, h, "Blur");
+		if (fh) {
+			myobs_set_blur(filter, fh, R, 0.0f, texel.y, false);
+			gs_effect_set_float(filter->p.remap_center, 0.5f - E / (2.0f * R));
+			gs_effect_set_float(filter->p.remap_scale, R / F);
+			gs_texture_t *fv =
+				myobs_pass(filter, myobs_tr(&filter->mask_fv, GS_R16F), w, h, "BlurRemap");
+			if (fv)
+				m = fv;
+		}
+	}
+
+	filter->final_mask = m;
+done:
+	gs_enable_framebuffer_srgb(prev_srgb);
+	gs_blend_state_pop();
+}
+
+/* Per processed frame: prepare the background texture */
+static void myobs_process_bg(struct nvvfx_data *filter)
+{
+	filter->bg_texture = NULL;
+	filter->bg_uvscale[0] = filter->bg_uvscale[1] = 1.0f;
+
+	const uint32_t w = filter->width, h = filter->height;
+	uint32_t bw = 0, bh = 0;
+
+	switch (filter->bg_mode) {
+	case BG_BLUR: {
+		if (!filter->final_mask)
+			return;
+		const uint32_t lw = (w + 3) / 4, lh = (h + 3) / 4;
+		struct vec2 texel;
+		vec2_set(&texel, 1.0f / (float)w, 1.0f / (float)h);
+
+		gs_blend_state_push();
+		gs_enable_blending(false);
+		const bool prev_srgb = gs_framebuffer_srgb_enabled();
+		gs_enable_framebuffer_srgb(false);
+
+		gs_effect_set_vec2(filter->p.texel, &texel);
+		gs_effect_set_texture_srgb(filter->p.srcimg, gs_texrender_get_texture(filter->render));
+		gs_effect_set_texture(filter->mask_param, filter->final_mask);
+		gs_texture_t *d = myobs_pass(filter, myobs_tr(&filter->bg_down, GS_RGBA16F), lw, lh, "BgDown");
+		const float r = fmaxf(filter->bg_blur * 0.25f, 0.5f);
+		if (d) {
+			myobs_set_blur(filter, d, r, 1.0f / (float)lw, 0.0f, true);
+			gs_texture_t *t = myobs_pass(filter, myobs_tr(&filter->bg_tmp, GS_RGBA16F), lw, lh, "Blur");
+			if (t) {
+				myobs_set_blur(filter, t, r, 0.0f, 1.0f / (float)lh, true);
+				filter->bg_texture = myobs_pass(filter, filter->bg_down, lw, lh, "Blur");
+			}
+		}
+
+		gs_enable_framebuffer_srgb(prev_srgb);
+		gs_blend_state_pop();
+		return;
+	}
+	case BG_IMAGE:
+		filter->bg_texture = filter->bg_image.texture;
+		bw = filter->bg_image.cx;
+		bh = filter->bg_image.cy;
+		break;
+	case BG_SOURCE: {
+		obs_source_t *s = filter->bg_showing;
+		if (!s)
+			return;
+		bw = obs_source_get_width(s);
+		bh = obs_source_get_height(s);
+		if (!bw || !bh)
+			return;
+		gs_texrender_t *tr = myobs_tr(&filter->bg_src_render, GS_RGBA);
+		gs_texrender_reset(tr);
+		gs_blend_state_push();
+		gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+		if (gs_texrender_begin_with_color_space(tr, bw, bh, GS_CS_SRGB)) {
+			struct vec4 clear;
+			vec4_zero(&clear);
+			gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+			gs_ortho(0.0f, (float)bw, 0.0f, (float)bh, -100.0f, 100.0f);
+			filter->rendering_bg = true;
+			obs_source_video_render(s);
+			filter->rendering_bg = false;
+			gs_texrender_end(tr);
+			filter->bg_texture = gs_texrender_get_texture(tr);
+		}
+		gs_blend_state_pop();
+		break;
+	}
+	default:
+		return;
+	}
+
+	/* cover: fill the frame, crop the background, keep its aspect */
+	if (filter->bg_texture && bw && bh) {
+		const float ab = (float)bw / (float)bh, ao = (float)w / (float)h;
+		if (ab > ao)
+			filter->bg_uvscale[0] = ao / ab;
+		else
+			filter->bg_uvscale[1] = ab / ao;
+	}
+}
+
+/* Final composite uniforms: processed mask, decontamination, background, light wrap */
+static void myobs_set_draw_params(struct nvvfx_data *filter)
+{
+	const float w = (float)filter->width, h = (float)filter->height;
+	struct vec2 texel, uvs;
+	vec2_set(&texel, 1.0f / w, 1.0f / h);
+	vec2_set(&uvs, filter->bg_uvscale[0], filter->bg_uvscale[1]);
+
+	gs_effect_set_texture(filter->mask_param, filter->final_mask);
+	gs_effect_set_texture_srgb(filter->p.srcimg, gs_texrender_get_texture(filter->render));
+	gs_effect_set_vec2(filter->p.texel, &texel);
+
+	const float up = w / (float)filter->proc_width;
+	const float edge = fmaxf(fmaxf(filter->feather + fabsf(filter->expand) + 1.0f, 2.0f * up), 3.0f);
+	gs_effect_set_float(filter->p.decon, filter->decon);
+	gs_effect_set_float(filter->p.decon_radius, edge);
+
+	float mode = 0.0f;
+	switch (filter->bg_mode) {
+	case BG_COLOR:
+		mode = 1.0f;
+		break;
+	case BG_IMAGE:
+		/* re-read: the image may be swapped by update() between renders */
+		filter->bg_texture = filter->bg_image.texture;
+		mode = filter->bg_texture ? 2.0f : 0.0f;
+		break;
+	case BG_SOURCE:
+		mode = filter->bg_texture ? 2.0f : 0.0f;
+		break;
+	case BG_BLUR:
+		mode = filter->bg_texture ? 3.0f : 0.0f;
+		break;
+	}
+	gs_effect_set_float(filter->p.bg_mode, mode);
+	gs_effect_set_vec4(filter->p.bg_color, &filter->bg_color);
+	gs_effect_set_vec2(filter->p.bg_uvscale, &uvs);
+	if (mode >= 3.0f)
+		gs_effect_set_texture(filter->p.bgtex, filter->bg_texture);
+	else
+		gs_effect_set_texture_srgb(filter->p.bgtex, filter->bg_texture);
+	gs_effect_set_float(filter->p.lw_strength, mode > 0.0f ? filter->lw_strength : 0.0f);
+	gs_effect_set_float(filter->p.lw_radius, filter->lw_radius);
+}
+
 static void draw_greenscreen_blur(struct nvvfx_data *filter, bool has_blur)
 {
 	const enum gs_color_space source_space = filter->space;
@@ -830,6 +1361,8 @@ static void draw_greenscreen_blur(struct nvvfx_data *filter, bool has_blur)
 		} else {
 			gs_effect_set_float(filter->threshold_param, min(filter->threshold, 0.95f));
 		}
+		if (filter->filter_id == S_FX_AIGS)
+			myobs_set_draw_params(filter);
 		gs_effect_set_texture_srgb(filter->image_param, gs_texrender_get_texture(filter->render));
 		gs_effect_set_float(filter->multiplier_param, multiplier);
 
@@ -847,7 +1380,7 @@ static void nvvfx_filter_render(void *data, gs_effect_t *effect, bool has_blur)
 	NvCV_Status vfxErr;
 	struct nvvfx_data *filter = (struct nvvfx_data *)data;
 
-	if (filter->processing_stop || (has_blur && filter->strength == 0)) {
+	if (filter->processing_stop || (has_blur && filter->strength == 0) || filter->rendering_bg) {
 		obs_source_skip_video_filter(filter->context);
 		return;
 	}
@@ -921,12 +1454,13 @@ static void nvvfx_filter_render(void *data, gs_effect_t *effect, bool has_blur)
 
 		gs_texrender_t *const render_unorm = filter->render_unorm;
 		gs_texrender_reset(render_unorm);
-		if (gs_texrender_begin_with_color_space(render_unorm, filter->width, filter->height, GS_CS_SRGB)) {
+		if (gs_texrender_begin_with_color_space(render_unorm, filter->proc_width, filter->proc_height,
+							GS_CS_SRGB)) {
 			const bool previous = gs_framebuffer_srgb_enabled();
 			gs_enable_framebuffer_srgb(true);
 			gs_enable_blending(false);
 
-			gs_ortho(0.0f, (float)filter->width, 0.0f, (float)filter->height, -100.0f, 100.0f);
+			gs_ortho(0.0f, (float)filter->proc_width, 0.0f, (float)filter->proc_height, -100.0f, 100.0f);
 
 			const char *tech_name = "ConvertUnorm";
 			float multiplier = 1.f;
@@ -941,6 +1475,11 @@ static void nvvfx_filter_render(void *data, gs_effect_t *effect, bool has_blur)
 
 			gs_effect_set_texture_srgb(filter->image_param, gs_texrender_get_texture(render));
 			gs_effect_set_float(filter->multiplier_param, multiplier);
+			if (filter->p.proc_texel) {
+				struct vec2 pt;
+				vec2_set(&pt, 1.0f / (float)filter->proc_width, 1.0f / (float)filter->proc_height);
+				gs_effect_set_vec2(filter->p.proc_texel, &pt);
+			}
 
 			gs_load_vertexbuffer(NULL);
 			gs_load_indexbuffer(NULL);
@@ -968,8 +1507,8 @@ static void nvvfx_filter_render(void *data, gs_effect_t *effect, bool has_blur)
 		}
 
 		if (!filter->src_img) {
-			vfxErr = NvCVImage_Create(filter->width, filter->height, NVCV_BGRA, NVCV_U8, NVCV_CHUNKY,
-						  NVCV_GPU, 1, &filter->src_img);
+			vfxErr = NvCVImage_Create(filter->proc_width, filter->proc_height, NVCV_BGRA, NVCV_U8,
+						  NVCV_CHUNKY, NVCV_GPU, 1, &filter->src_img);
 			if (vfxErr != NVCV_SUCCESS) {
 				const char *errString = NvCV_GetErrorStringFromCode(vfxErr);
 				error("Error creating src img; error %i: %s", vfxErr, errString);
@@ -1006,10 +1545,29 @@ static void nvvfx_filter_render(void *data, gs_effect_t *effect, bool has_blur)
 			filter->got_new_frame = false;
 		}
 
+		if (filter->prof) {
+			gs_timer_begin(filter->prof->pp_timer[filter->prof->cur]);
+			filter->prof->pp_used[filter->prof->cur] = true;
+		}
+		if (draw && id == S_FX_AIGS) {
+			if (filter->mask_updated || os_atomic_load_bool(&filter->pp_dirty) || !filter->final_mask) {
+				bool fresh = filter->mask_updated;
+				filter->mask_updated = false;
+				os_atomic_set_bool(&filter->pp_dirty, false);
+				myobs_process_mask(filter, fresh);
+			}
+			myobs_process_bg(filter);
+			draw = filter->final_mask != NULL;
+		}
+
 		if (draw) {
 			draw_greenscreen_blur(filter, has_blur);
 			filter->processed_frame = true;
+		} else if (id == S_FX_AIGS) {
+			obs_source_skip_video_filter(filter->context);
 		}
+		if (filter->prof)
+			gs_timer_end(filter->prof->pp_timer[filter->prof->cur]);
 	} else {
 		obs_source_skip_video_filter(filter->context);
 	}
@@ -1018,7 +1576,51 @@ static void nvvfx_filter_render(void *data, gs_effect_t *effect, bool has_blur)
 
 static void nv_greenscreen_filter_render(void *data, gs_effect_t *effect)
 {
+	struct nvvfx_data *filter = (struct nvvfx_data *)data;
+	struct myobs_prof *pr = filter->prof;
+	if (!pr || filter->processed_frame) {
+		nvvfx_filter_render(data, effect, false);
+		return;
+	}
+
+	/* MYOBS_NV_PROFILE=1: GPU (D3D timestamp) + CPU ms of the processing
+	 * render, read back 3 frames later so it never stalls */
+	const int slot = pr->idx++ & 3;
+	if (pr->used[slot]) {
+		bool disjoint = true;
+		uint64_t freq = 0, ticks = 0;
+		if (gs_timer_range_get_data(pr->range[slot], &disjoint, &freq) && !disjoint && freq &&
+		    gs_timer_get_data(pr->timer[slot], &ticks)) {
+			pr->gpu_sum += (double)ticks * 1000.0 / (double)freq;
+			if (pr->pp_used[slot] && gs_timer_get_data(pr->pp_timer[slot], &ticks))
+				pr->pp_sum += (double)ticks * 1000.0 / (double)freq;
+			pr->n++;
+		}
+	}
+	if (!pr->range[slot]) {
+		pr->range[slot] = gs_timer_range_create();
+		pr->timer[slot] = gs_timer_create();
+		pr->pp_timer[slot] = gs_timer_create();
+	}
+	pr->cur = slot;
+	pr->pp_used[slot] = false;
+	gs_timer_range_begin(pr->range[slot]);
+	gs_timer_begin(pr->timer[slot]);
+	const uint64_t t0 = os_gettime_ns();
 	nvvfx_filter_render(data, effect, false);
+	pr->cpu_sum += (double)(os_gettime_ns() - t0) / 1e6;
+	pr->cpu_n++;
+	gs_timer_end(pr->timer[slot]);
+	gs_timer_range_end(pr->range[slot]);
+	pr->used[slot] = true;
+
+	if (pr->cpu_n >= 300) {
+		info("profile %ux%u (AI %ux%u): total %.3f ms/frame GPU, %.3f ms CPU (incl. sync AI); myobs passes + composite %.3f ms GPU",
+		     filter->width, filter->height, filter->proc_width, filter->proc_height,
+		     pr->n ? pr->gpu_sum / pr->n : 0.0, pr->cpu_sum / pr->cpu_n, pr->n ? pr->pp_sum / pr->n : 0.0);
+		pr->gpu_sum = pr->cpu_sum = pr->pp_sum = 0.0;
+		pr->n = pr->cpu_n = 0;
+	}
 }
 
 static void nv_blur_filter_render(void *data, gs_effect_t *effect)
@@ -1049,6 +1651,86 @@ static enum gs_color_space nvvfx_filter_get_color_space(void *data, size_t count
 	return space;
 }
 
+static bool myobs_bg_mode_changed(obs_properties_t *props, obs_property_t *p, obs_data_t *settings)
+{
+	UNUSED_PARAMETER(p);
+	int mode = (int)obs_data_get_int(settings, S_BG_MODE);
+	obs_property_set_visible(obs_properties_get(props, S_BG_COLOR), mode == BG_COLOR);
+	obs_property_set_visible(obs_properties_get(props, S_BG_BLUR), mode == BG_BLUR);
+	obs_property_set_visible(obs_properties_get(props, S_BG_IMAGE), mode == BG_IMAGE);
+	obs_property_set_visible(obs_properties_get(props, S_BG_SOURCE), mode == BG_SOURCE);
+	obs_property_set_visible(obs_properties_get(props, S_LIGHTWRAP), mode != BG_NONE);
+	obs_property_set_visible(obs_properties_get(props, S_LIGHTWRAP_RADIUS), mode != BG_NONE);
+	return true;
+}
+
+struct myobs_enum_ctx {
+	obs_property_t *list;
+	obs_source_t *parent;
+};
+
+static bool myobs_add_source(void *data, obs_source_t *source)
+{
+	struct myobs_enum_ctx *ctx = data;
+	if (source == ctx->parent)
+		return true;
+	if ((obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) == 0)
+		return true;
+	const char *name = obs_source_get_name(source);
+	if (name && *name)
+		obs_property_list_add_string(ctx->list, name, name);
+	return true;
+}
+
+static void myobs_properties(struct nvvfx_data *filter, obs_properties_t *props)
+{
+	obs_property_t *p = obs_properties_add_list(props, S_PROC_SCALE, MT_("Myobs.Nvvfx.ProcScale"),
+						    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(p, MT_("Myobs.Nvvfx.ProcScale.Full"), 100);
+	obs_property_list_add_int(p, "50%", 50);
+	obs_property_set_long_description(p, MT_("Myobs.Nvvfx.ProcScale.Hint"));
+
+	obs_properties_t *mask = obs_properties_create();
+	obs_properties_add_float_slider(mask, S_MASK_SOFT, MT_("Myobs.Nvvfx.Softness"), 0.01, 0.5, 0.01);
+	p = obs_properties_add_float_slider(mask, S_TEMPORAL, MT_("Myobs.Nvvfx.Temporal"), 0.0, 0.95, 0.05);
+	obs_property_set_long_description(p, MT_("Myobs.Nvvfx.Temporal.Hint"));
+	p = obs_properties_add_float_slider(mask, S_REFINE, MT_("Myobs.Nvvfx.Refine"), 0.0, 1.0, 0.05);
+	obs_property_set_long_description(p, MT_("Myobs.Nvvfx.Refine.Hint"));
+	p = obs_properties_add_float_slider(mask, S_EXPAND, MT_("Myobs.Nvvfx.Expand"), -30.0, 30.0, 0.5);
+	obs_property_float_set_suffix(p, " px");
+	p = obs_properties_add_float_slider(mask, S_FEATHER, MT_("Myobs.Nvvfx.Feather"), 0.0, 40.0, 0.5);
+	obs_property_float_set_suffix(p, " px");
+	p = obs_properties_add_float_slider(mask, S_DECON, MT_("Myobs.Nvvfx.Decontaminate"), 0.0, 1.0, 0.05);
+	obs_property_set_long_description(p, MT_("Myobs.Nvvfx.Decontaminate.Hint"));
+	obs_properties_add_group(props, "myobs_mask_group", MT_("Myobs.Nvvfx.MaskGroup"), OBS_GROUP_NORMAL, mask);
+
+	obs_properties_t *bg = obs_properties_create();
+	p = obs_properties_add_list(bg, S_BG_MODE, MT_("Myobs.Nvvfx.Bg"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(p, MT_("Myobs.Nvvfx.Bg.None"), BG_NONE);
+	obs_property_list_add_int(p, MT_("Myobs.Nvvfx.Bg.Color"), BG_COLOR);
+	obs_property_list_add_int(p, MT_("Myobs.Nvvfx.Bg.Blur"), BG_BLUR);
+	obs_property_list_add_int(p, MT_("Myobs.Nvvfx.Bg.Image"), BG_IMAGE);
+	obs_property_list_add_int(p, MT_("Myobs.Nvvfx.Bg.Source"), BG_SOURCE);
+	obs_property_set_modified_callback(p, myobs_bg_mode_changed);
+	obs_properties_add_color_alpha(bg, S_BG_COLOR, MT_("Myobs.Nvvfx.Bg.ColorValue"));
+	p = obs_properties_add_float_slider(bg, S_BG_BLUR, MT_("Myobs.Nvvfx.Bg.BlurRadius"), 1.0, 128.0, 1.0);
+	obs_property_float_set_suffix(p, " px");
+	obs_properties_add_path(bg, S_BG_IMAGE, MT_("Myobs.Nvvfx.Bg.ImageFile"), OBS_PATH_FILE,
+				"Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.tga);;All files (*.*)", NULL);
+	p = obs_properties_add_list(bg, S_BG_SOURCE, MT_("Myobs.Nvvfx.Bg.SourceName"), OBS_COMBO_TYPE_LIST,
+				    OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(p, "", "");
+	struct myobs_enum_ctx ctx = {p, filter ? obs_filter_get_parent(filter->context) : NULL};
+	obs_enum_sources(myobs_add_source, &ctx);
+	obs_enum_scenes(myobs_add_source, &ctx);
+	p = obs_properties_add_float_slider(bg, S_LIGHTWRAP, MT_("Myobs.Nvvfx.LightWrap"), 0.0, 1.0, 0.05);
+	obs_property_set_long_description(p, MT_("Myobs.Nvvfx.LightWrap.Hint"));
+	p = obs_properties_add_float_slider(bg, S_LIGHTWRAP_RADIUS, MT_("Myobs.Nvvfx.LightWrapRadius"), 1.0, 40.0,
+					    1.0);
+	obs_property_float_set_suffix(p, " px");
+	obs_properties_add_group(props, "myobs_bg_group", MT_("Myobs.Nvvfx.BgGroup"), OBS_GROUP_NORMAL, bg);
+}
+
 static obs_properties_t *nvvfx_filter_properties(void *data)
 {
 	struct nvvfx_data *filter = (struct nvvfx_data *)data;
@@ -1065,8 +1747,9 @@ static obs_properties_t *nvvfx_filter_properties(void *data)
 		obs_property_list_add_int(mode, TEXT_MODE_PERF_CHAIR, S_MODE_PERF_CHAIR);
 		obs_property_t *threshold =
 			obs_properties_add_float_slider(props, S_THRESHOLDFX, TEXT_MODE_THRESHOLD, 0, 1, 0.05);
-		obs_property_t *partial = obs_properties_add_int_slider(props, S_PROCESSING, TEXT_PROCESSING, 1, 4, 1);
+		obs_property_t *partial = obs_properties_add_int_slider(props, S_PROCESSING, TEXT_PROCESSING, 1, 8, 1);
 		obs_property_set_long_description(partial, TEXT_PROCESSING_HINT);
+		myobs_properties(filter, props);
 	}
 	unsigned int version = get_lib_version();
 	if (version && version < MIN_VFX_SDK_VERSION) {
@@ -1084,6 +1767,19 @@ static void nvvfx_filter_defaults(obs_data_t *settings)
 	obs_data_set_default_double(settings, S_THRESHOLDFX, S_THRESHOLDFX_DEFAULT);
 	obs_data_set_default_int(settings, S_PROCESSING, 1);
 	obs_data_set_default_double(settings, S_STRENGTH, S_STRENGTH_DEFAULT);
+	/* myobs: all off by default (identical output to upstream) */
+	obs_data_set_default_int(settings, S_PROC_SCALE, 100);
+	obs_data_set_default_double(settings, S_MASK_SOFT, 0.1);
+	obs_data_set_default_double(settings, S_TEMPORAL, 0.0);
+	obs_data_set_default_double(settings, S_REFINE, 0.0);
+	obs_data_set_default_double(settings, S_FEATHER, 0.0);
+	obs_data_set_default_double(settings, S_EXPAND, 0.0);
+	obs_data_set_default_double(settings, S_DECON, 0.0);
+	obs_data_set_default_int(settings, S_BG_MODE, BG_NONE);
+	obs_data_set_default_int(settings, S_BG_COLOR, 0xFF00B140);
+	obs_data_set_default_double(settings, S_BG_BLUR, 32.0);
+	obs_data_set_default_double(settings, S_LIGHTWRAP, 0.0);
+	obs_data_set_default_double(settings, S_LIGHTWRAP_RADIUS, 10.0);
 }
 
 bool load_nvidia_vfx(void)
