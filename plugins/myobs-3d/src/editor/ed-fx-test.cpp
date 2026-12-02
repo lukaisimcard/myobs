@@ -114,6 +114,9 @@ static void runFxTest(const std::string &dir)
 		{"rain", {{"rain", V3(0, 0, 0)}}},
 		{"dust-fireflies", {{"dust", V3(0, 0, 0)}, {"fireflies", V3(0, 0, 0)}}},
 		{"confetti-bubbles", {{"confetti", V3(0, 0, 0)}, {"bubbles", V3(0, 0, 2)}}},
+		/* video layers with alpha inside fog: the fog behind them must not be drawn over them (left unlit,
+		 * right lit by the scene lights) */
+		{"fog-layer", {{"fog", V3(0, 0, -4.5f)}}},
 	});
 	auto idx = std::make_shared<size_t>(0);
 	auto phase = std::make_shared<int>(0);
@@ -136,6 +139,41 @@ static void runFxTest(const std::string &dir)
 					m3d_id id = ed->addEffect(it.first);
 					added->push_back(id);
 					logFx(ed, id, "added");
+				}
+				if (!strcmp(g.name, "fog-layer")) {
+					for (int k = 0; k < 2; k++) {
+						const char *nm = k ? "fx test layer lit" : "fx test layer";
+						obs_data_t *cs = obs_data_create();
+						obs_data_set_int(cs, "color", k ? 0xFFFFFFFF : 0xFF3060E0);
+						obs_data_set_int(cs, "width", 640);
+						obs_data_set_int(cs, "height", 480);
+						obs_source_t *src = obs_source_create("color_source_v3", nm, cs, nullptr);
+						obs_data_release(cs);
+						if (!src)
+							continue;
+						static std::vector<obs_source_t *> keep;
+						keep.push_back(src); /* layers look sources up by name */
+						m3d_id lid = ed->doc.addLayer(nm, 0);
+						Xf lx;
+						ed->doc.local(lid, lx);
+						lx.pos = V3(k ? 1.6f : -1.6f, 1.3f, 0.5f);
+						ed->doc.setLocal(lid, lx);
+						obs_data_t *d = obs_data_create();
+						obs_data_set_bool(d, "alpha", true);
+						obs_data_set_bool(d, "lit", k == 1);
+						ed->doc.update(lid, d);
+						obs_data_release(d);
+						added->push_back(lid);
+					}
+					for (m3d_id id : *added) { /* a big fog box behind and around the layers */
+						const NodeInfo *n = ed->find(id);
+						if (!n || n->kind != M3D_NODE_MESH)
+							continue;
+						Xf fx;
+						ed->doc.local(id, fx);
+						fx.scl = V3(9, 3, 5); /* z -7..-2, well behind the layers */
+						ed->doc.setLocal(id, fx);
+					}
 				}
 				ed->cursor = V3();
 				ed->commit("fx group");

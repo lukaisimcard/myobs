@@ -1036,6 +1036,7 @@ static gs_texture_t *render_depth(m3d_renderer *r, struct m3d_fx *fx, const stru
 	gs_depth_function(GS_LESS);
 	gs_enable_blending(false);
 	gs_technique_t *tech = gs_effect_get_technique(fx->e, "Depth");
+	gs_technique_t *t_clip = gs_effect_get_technique(fx->e, "DepthClip");
 	struct vec4 fwd;
 	vec4_set(&fwd, -v->inv_view.z.x, -v->inv_view.z.y, -v->inv_view.z.z, v->ortho ? 1.0f : 0.0f);
 	gs_effect_set_vec4(fx->fx_fwd, &fwd);
@@ -1043,16 +1044,35 @@ static gs_texture_t *render_depth(m3d_renderer *r, struct m3d_fx *fx, const stru
 	m3d_set_mat(fx->vp, &v->view_proj);
 	for (size_t i = 0; tech && i < r->items.num; i++) {
 		struct draw_item *it = &r->items.array[i];
-		if (it->m.blend || (hide_shadow_only && it->m.shadow_only))
+		if (hide_shadow_only && it->m.shadow_only)
 			continue;
-		gs_set_cull_mode(it->m.double_sided ? GS_NEITHER : M3D_CULL_BACKFACES);
+		/* see-through surfaces (a webcam layer with alpha, glass, cutouts) hide what is behind them where
+		 * they are mostly solid: without this a fog volume behind a layer was drawn over it and the video
+		 * looked transparent */
+		gs_technique_t *t = tech;
+		const struct rmat *m = &it->m;
+		if (m->blend || m->cutoff > 0.0f) {
+			if (!t_clip)
+				continue;
+			struct vec4 p1, p2, uvp;
+			vec4_set(&p1, 0, 0, m->cutoff > 0.0f ? m->cutoff : 0.5f, 0);
+			vec4_set(&p2, m->tex ? 1.0f : 0.0f, 0, 0, m->blend ? m->opacity : 1.0f);
+			vec4_set(&uvp, 0, 0, m->premul ? 1.0f : 0.0f, 0);
+			gs_effect_set_vec4(fx->base_color, &m->color);
+			gs_effect_set_texture(fx->base_tex, m->tex);
+			gs_effect_set_vec4(fx->mat_par, &p1);
+			gs_effect_set_vec4(fx->mat_par2, &p2);
+			gs_effect_set_vec4(fx->uv_par, &uvp);
+			t = t_clip;
+		}
+		gs_set_cull_mode(m->double_sided ? GS_NEITHER : M3D_CULL_BACKFACES);
 		m3d_set_mat(fx->world, &it->world);
 		m3d_set_mat(fx->nrm, &it->world);
-		gs_technique_begin(tech);
-		gs_technique_begin_pass(tech, 0);
+		gs_technique_begin(t);
+		gs_technique_begin_pass(t, 0);
 		draw_item(it);
-		gs_technique_end_pass(tech);
-		gs_technique_end(tech);
+		gs_technique_end_pass(t);
+		gs_technique_end(t);
 		r->stats.draw_calls++;
 	}
 	gs_set_cull_mode(GS_NEITHER);

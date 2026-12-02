@@ -328,6 +328,7 @@ static void kind_defaults(struct m3d_node *n)
 		n->layer.shadow_cutoff = 0.5f;
 		n->layer.receive_shadows = true;
 		n->layer.shadow_strength = 1.0f;
+		n->layer.lit = true; /* scene lights (and their colors / shadows) shade the video like any surface */
 		break;
 	case M3D_NODE_LIGHT:
 		n->light.type = M3D_LIGHT_POINT;

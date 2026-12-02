@@ -150,8 +150,8 @@ float4 get_albedo(float2 uv)
 {
 	float4 c = base_color;
 	if (mat_par2.x > 0.5) {
-		float4 t = base_tex.Sample(lin_wrap, uv);
-		if (uv_par.z > 0.5) // premultiplied source texture
+		float4 t = (uv_par.z > 0.5) ? base_tex.Sample(lin_clamp, uv) : base_tex.Sample(lin_wrap, uv);
+		if (uv_par.z > 0.5) // premultiplied source texture (clamped: no wrap-around seams on lit video layers)
 			t.rgb /= max(t.a, 0.0001);
 		if (uv_par.w > 0.5)
 			t.a = 1.0;
@@ -518,6 +518,19 @@ float4 PSDepth(VertOut i) : TARGET
 	return float4(dot(i.wpos - cam_pos, fx_fwd.xyz), 0.0, 0.0, 1.0);
 }
 
+// see-through surfaces (source layers with alpha, MASK / BLEND materials) count where they are mostly solid, so a
+// fog volume behind a webcam cutout is hidden by it instead of being drawn over it.
+// mat_par.z = alpha cutoff, mat_par2.x has texture, mat_par2.w opacity, uv_par.z > 0.5 source layer (clamp)
+float4 PSDepthClip(VertOut i) : TARGET
+{
+	float a = base_color.a * mat_par2.w;
+	if (mat_par2.x > 0.5)
+		a *= (uv_par.z > 0.5) ? base_tex.Sample(lin_clamp, i.uv).a : base_tex.Sample(lin_wrap, i.uv).a;
+	if (a < mat_par.z)
+		discard;
+	return float4(dot(i.wpos - cam_pos, fx_fwd.xyz), 0.0, 0.0, 1.0);
+}
+
 float2 screen_uv(float4 c)
 {
 	float2 n = c.xy / c.w;
@@ -853,6 +866,15 @@ technique Depth
 	{
 		vertex_shader = VSMesh(v);
 		pixel_shader = PSDepth(i);
+	}
+}
+
+technique DepthClip
+{
+	pass
+	{
+		vertex_shader = VSMesh(v);
+		pixel_shader = PSDepthClip(i);
 	}
 }
 
