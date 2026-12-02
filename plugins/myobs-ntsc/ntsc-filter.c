@@ -526,6 +526,42 @@ static void ntsc_render(void *data, gs_effect_t *effect)
 		draw_tex(src_tex, cx, cy);
 }
 
+/* Not shown anywhere: free the GPU textures, the staging surfaces and, when the worker is idle, the frame
+ * buffers and the processor state. Everything is made again on the next render. Runs on the video thread, the
+ * same thread as feed_worker, so the worker cannot be handed a new job meanwhile. */
+static void ntsc_hide(void *data)
+{
+	struct ntsc_filter *f = data;
+
+	obs_enter_graphics();
+	gs_texrender_destroy(f->texrender);
+	f->texrender = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	for (int i = 0; i < 2; i++) {
+		gs_stagesurface_destroy(f->stage[i]);
+		f->stage[i] = NULL;
+		f->staged[i] = false;
+		f->staged_w[i] = f->staged_h[i] = 0;
+	}
+	gs_texture_destroy(f->out_tex);
+	f->out_tex = NULL;
+	f->out_w = f->out_h = 0;
+	obs_leave_graphics();
+	f->last_render_ts = 0;
+
+	pthread_mutex_lock(&f->mutex);
+	if (!f->busy) {
+		bfree(f->in_buf);
+		bfree(f->back_buf);
+		bfree(f->ready_buf);
+		f->in_buf = f->back_buf = f->ready_buf = NULL;
+		f->in_cap = f->back_cap = f->ready_cap = 0;
+		f->ready = false;
+		ntsc_processor_free(f->proc);
+		f->proc = ntsc_processor_new();
+	}
+	pthread_mutex_unlock(&f->mutex);
+}
+
 static enum gs_color_space ntsc_get_color_space(void *data, size_t count, const enum gs_color_space *preferred_spaces)
 {
 	UNUSED_PARAMETER(count);
@@ -834,5 +870,6 @@ struct obs_source_info myobs_ntsc_filter = {
 	.get_properties = ntsc_properties,
 	.video_tick = ntsc_tick,
 	.video_render = ntsc_render,
+	.hide = ntsc_hide,
 	.video_get_color_space = ntsc_get_color_space,
 };
