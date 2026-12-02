@@ -139,36 +139,10 @@ static void draw_plain(gs_texture_t *tex, uint32_t w, uint32_t h)
 		gs_draw_sprite(tex, 0, w, h);
 }
 
-gs_texture_t *ai_capture_render(struct ai_capture *c, uint32_t cx, uint32_t cy, uint32_t pw, uint32_t ph,
-				bool feed_frame)
+static void stage_frame(struct ai_capture *c, gs_texture_t *tex, uint32_t cx, uint32_t cy, uint32_t pw, uint32_t ph,
+			bool feed_frame)
 {
-	if (!c->full || !c->small)
-		return NULL;
-
 	int cur = c->cur, prev = cur ^ 1;
-	feed(c, prev);
-
-	if (!obs_source_process_filter_begin(c->context, GS_RGBA, OBS_NO_DIRECT_RENDERING))
-		return NULL;
-	gs_texrender_reset(c->full);
-	const bool prev_srgb = gs_framebuffer_srgb_enabled();
-	gs_enable_framebuffer_srgb(false);
-	gs_blend_state_push();
-	gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
-	bool ok = false;
-	if (gs_texrender_begin(c->full, cx, cy)) {
-		struct vec4 clear;
-		vec4_zero(&clear);
-		gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
-		gs_ortho(0.0f, (float)cx, 0.0f, (float)cy, -100.0f, 100.0f);
-		obs_source_process_filter_end(c->context, obs_get_base_effect(OBS_EFFECT_DEFAULT), cx, cy);
-		gs_texrender_end(c->full);
-		ok = true;
-	} else {
-		obs_source_process_filter_end(c->context, obs_get_base_effect(OBS_EFFECT_DEFAULT), 0, 0);
-	}
-	gs_texture_t *tex = ok ? gs_texrender_get_texture(c->full) : NULL;
-
 	if (tex && feed_frame) {
 		gs_texture_t *small = tex;
 		if (pw != cx || ph != cy) {
@@ -195,6 +169,66 @@ gs_texture_t *ai_capture_render(struct ai_capture *c, uint32_t cx, uint32_t cy, 
 		}
 		c->cur = prev;
 	}
+}
+
+gs_texture_t *ai_capture_render(struct ai_capture *c, uint32_t cx, uint32_t cy, uint32_t pw, uint32_t ph,
+				bool feed_frame)
+{
+	if (!c->full || !c->small)
+		return NULL;
+
+	feed(c, c->cur ^ 1);
+
+	if (!obs_source_process_filter_begin(c->context, GS_RGBA, OBS_NO_DIRECT_RENDERING))
+		return NULL;
+	gs_texrender_reset(c->full);
+	const bool prev_srgb = gs_framebuffer_srgb_enabled();
+	gs_enable_framebuffer_srgb(false);
+	gs_blend_state_push();
+	gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
+	bool ok = false;
+	if (gs_texrender_begin(c->full, cx, cy)) {
+		struct vec4 clear;
+		vec4_zero(&clear);
+		gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+		gs_ortho(0.0f, (float)cx, 0.0f, (float)cy, -100.0f, 100.0f);
+		obs_source_process_filter_end(c->context, obs_get_base_effect(OBS_EFFECT_DEFAULT), cx, cy);
+		gs_texrender_end(c->full);
+		ok = true;
+	} else {
+		obs_source_process_filter_end(c->context, obs_get_base_effect(OBS_EFFECT_DEFAULT), 0, 0);
+	}
+	gs_texture_t *tex = ok ? gs_texrender_get_texture(c->full) : NULL;
+	stage_frame(c, tex, cx, cy, pw, ph, feed_frame);
+	gs_blend_state_pop();
+	gs_enable_framebuffer_srgb(prev_srgb);
+	return tex;
+}
+
+gs_texture_t *ai_capture_render_source(struct ai_capture *c, obs_source_t *src, uint32_t cx, uint32_t cy, uint32_t pw,
+				       uint32_t ph, bool feed_frame)
+{
+	if (!c->full || !c->small || !src)
+		return NULL;
+
+	feed(c, c->cur ^ 1);
+
+	gs_texrender_reset(c->full);
+	const bool prev_srgb = gs_framebuffer_srgb_enabled();
+	gs_enable_framebuffer_srgb(false);
+	gs_blend_state_push();
+	gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
+	gs_texture_t *tex = NULL;
+	if (gs_texrender_begin(c->full, cx, cy)) {
+		struct vec4 clear;
+		vec4_zero(&clear);
+		gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+		gs_ortho(0.0f, (float)cx, 0.0f, (float)cy, -100.0f, 100.0f);
+		obs_source_video_render(src);
+		gs_texrender_end(c->full);
+		tex = gs_texrender_get_texture(c->full);
+	}
+	stage_frame(c, tex, cx, cy, pw, ph, feed_frame);
 	gs_blend_state_pop();
 	gs_enable_framebuffer_srgb(prev_srgb);
 	return tex;
