@@ -44,6 +44,10 @@ if (Test-Path $vswhere) {
 
 $base = "myobs-$Version-windows-x64"
 
+# Every module must find its DLL imports, or myobs stops at startup (1.2.0 shipped without whisper.dll)
+& python "$PSScriptRoot/../../scripts/check_deps.py" $Stage
+if ($LASTEXITCODE) { throw 'check_deps.py: a packaged module has missing DLL imports' }
+
 # Portable zip
 $portable = Join-Path $OutDir "$base-portable.zip"
 if (Test-Path $portable) { Remove-Item $portable }
