@@ -774,6 +774,19 @@ gs_texture_t *m3d_texture_cache_get(const char *path)
 	return tex;
 }
 
+void m3d_texture_cache_clear(void)
+{
+	if (!tex_cache.num)
+		return;
+	size_t n = tex_cache.num;
+	for (size_t i = 0; i < n; i++) {
+		gs_texture_destroy(tex_cache.array[i].tex);
+		bfree(tex_cache.array[i].path);
+	}
+	da_free(tex_cache);
+	blog(LOG_INFO, "[myobs-3d] %zu cached image textures freed (no 3D scene on screen)", n);
+}
+
 void m3d_asset_cache_free(void)
 {
 	pthread_mutex_lock(&cache_mutex);

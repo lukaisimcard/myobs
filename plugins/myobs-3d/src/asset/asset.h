@@ -155,6 +155,9 @@ void m3d_asset_cache_invalidate(const char *path);
 void m3d_asset_cache_free(void); /* module unload */
 /* Frees cached models that nothing has used for a while (rate limited, call often, e.g. each frame). */
 void m3d_asset_cache_trim(void);
+/* Frees every cached image texture (graphics thread). Used when no 3D scene is on screen: the next frame that
+ * needs one loads it again from its file. */
+void m3d_texture_cache_clear(void);
 /* Same without the rate limit at the given os_gettime_ns() time (tests), and the number of cached models. */
 void m3d_asset_cache_trim_now(uint64_t now);
 size_t m3d_asset_cache_models(void);

@@ -1,5 +1,6 @@
 /* "3D Scene (myobs)" source: renders the scene through the active camera, Blender-style Interact navigation */
 #include "render/renderer.h"
+#include "asset/asset.h"
 #include <obs-module.h>
 #include <util/platform.h>
 #include <util/dstr.h>
@@ -36,7 +37,13 @@ struct scene_src {
 	struct vec3 cache_eye;
 	uint64_t cache_time; /* safety net: refresh at least once a second */
 	gs_texture_t *cache_tex;
+	/* hidden (not on screen anywhere): GPU targets, layer captures and node data are freed once and the
+	 * animation clock is paused; showing it again resumes from the same frame */
+	bool sleep_pending, asleep;
+	bool resume_anim; /* was playing when hidden */
 };
+
+static volatile long g_showing; /* 3D scene sources on screen (preview, program, projectors) */
 
 static myobs3d_open_studio_fn g_open_fn;
 static void *g_open_data;
@@ -697,9 +704,72 @@ static void src_focus(void *data, bool focus)
 	}
 }
 
+/* frees what only a visible scene needs (graphics thread). The scene itself (nodes, keys, settings) stays. */
+static void src_sleep(struct scene_src *s)
+{
+	obs_enter_graphics();
+	m3d_renderer_destroy(s->r);
+	s->r = NULL;
+	gs_stagesurface_destroy(s->stage);
+	s->stage = NULL;
+	s->cache_tex = NULL;
+	s->cache_ok = false;
+	size_t n = 0;
+	m3d_scene_lock(s->scene);
+	for (size_t i = 0; i < m3d_scene_node_count(s->scene); i++) {
+		struct m3d_node *nd = m3d_scene_node_at(s->scene, i);
+		if (nd->rt) {
+			m3d_render_node_rt_free(nd); /* layer captures, curved layer meshes, model references */
+			n++;
+		}
+	}
+	m3d_scene_unlock(s->scene);
+	m3d_render_collect_garbage();
+	if (os_atomic_load_long(&g_showing) == 0)
+		m3d_texture_cache_clear();
+	obs_leave_graphics();
+	s->asleep = true;
+	blog(LOG_INFO, "[myobs-3d] '%s' hidden: renderer and %zu node buffers freed (models follow after 30 s unused)",
+	     obs_source_get_name(s->src), n);
+}
+
+static void src_show(void *data)
+{
+	struct scene_src *s = data;
+	os_atomic_inc_long(&g_showing);
+	s->sleep_pending = false;
+	s->asleep = false;
+	s->cache_dirty = true;
+	if (s->resume_anim) {
+		s->resume_anim = false;
+		m3d_scene_lock(s->scene);
+		s->scene->anim.playing = true; /* same frame as when it was hidden */
+		m3d_scene_unlock(s->scene);
+	}
+}
+
+static void src_hide(void *data)
+{
+	struct scene_src *s = data;
+	os_atomic_dec_long(&g_showing);
+	m3d_scene_lock(s->scene);
+	s->resume_anim = s->scene->anim.playing;
+	s->scene->anim.playing = false;
+	m3d_scene_unlock(s->scene);
+	s->sleep_pending = true; /* freed on the next tick (graphics thread, outside the scene render) */
+}
+
 static void src_tick(void *data, float seconds)
 {
 	struct scene_src *s = data;
+	if (s->sleep_pending) {
+		s->sleep_pending = false;
+		if (!obs_source_showing(s->src))
+			src_sleep(s);
+	}
+	if (s->asleep)
+		m3d_asset_cache_trim(); /* nothing renders: unused models still get freed (the clock below still runs
+					 * if the Studio plays the hidden scene) */
 	if (m3d_navctl_tick(&s->nav, seconds))
 		nav_apply(s);
 	/* keyframe animation: the scene clock runs here (one source per scene), the Studio follows */
@@ -733,7 +803,11 @@ static void src_activate(void *data)
 {
 	struct scene_src *s = data;
 	m3d_scene_lock(s->scene);
-	bool go = s->scene->anim.autoplay && s->scene->anim.tracks.num;
+	const struct m3d_anim *a = &s->scene->anim;
+	/* autoplay starts from the top only when the animation is not part way through: a scene that was hidden
+	 * mid-animation carries on from the same frame (src_show) */
+	bool midway = a->time > a->start && !(a->loop == M3D_LOOP_ONCE && a->time >= a->end);
+	bool go = a->autoplay && a->tracks.num && !a->playing && !s->resume_anim && !midway;
 	m3d_scene_unlock(s->scene);
 	if (go)
 		anim_play(s, 3);
@@ -955,6 +1029,8 @@ struct obs_source_info m3d_scene_source_info = {
 	.video_render = src_render,
 	.video_tick = src_tick,
 	.activate = src_activate,
+	.show = src_show,
+	.hide = src_hide,
 	.mouse_click = src_mouse_click,
 	.mouse_move = src_mouse_move,
 	.mouse_wheel = src_mouse_wheel,

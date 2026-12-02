@@ -11,6 +11,7 @@
 #include <obs-module.h>
 #include <util/platform.h>
 #include <cstdarg>
+#include <cmath>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -47,6 +48,28 @@ bool nodeHasAsset(Editor *ed, m3d_id id)
 	Lock l(s);
 	m3d_node *n = m3d_scene_get_node(s, id);
 	return n && m3d_node_asset(n, false) != nullptr;
+}
+/* shows / hides every scene item of the source in all scenes */
+void setItemsVisible(obs_source_t *src, bool on)
+{
+	struct Ctx {
+		obs_source_t *src;
+		bool on;
+	} c{src, on};
+	obs_enum_scenes(
+		[](void *p, obs_source_t *scn) {
+			obs_scene_enum_items(
+				obs_scene_from_source(scn),
+				[](obs_scene_t *, obs_sceneitem_t *it, void *q) {
+					auto *c = static_cast<Ctx *>(q);
+					if (obs_sceneitem_get_source(it) == c->src)
+						obs_sceneitem_set_visible(it, c->on);
+					return true;
+				},
+				p);
+			return true;
+		},
+		&c);
 }
 } // namespace
 
@@ -162,6 +185,62 @@ static void runRamTest(const std::string &dir, const std::string &file)
 		size_t now = m3d_asset_cache_models();
 		bool back = nodeHasAsset(pw->editor(), *model);
 		R->check(back && now == *cached, "undo reloads the freed model", "node asset %d, cached %zu", back, now);
+
+		/* hidden 3D scene source: animation playing, then the source leaves the screen */
+		Editor *ed = pw->editor();
+		m3d_scene *s = ed->doc.scene();
+		{
+			Lock l(s);
+			m3d_anim_set_key(s, 0, "ambient_intensity", 0.0f, 0.2f, M3D_INTERP_LINEAR);
+			m3d_anim_set_key(s, 0, "ambient_intensity", 30.0f, 1.0f, M3D_INTERP_LINEAR);
+			s->anim.playing = true;
+		}
+		R->check(obs_source_showing(ed->doc.source()), "3D scene on screen");
+	});
+	auto tHide = std::make_shared<float>(0.0f);
+	auto cachedShown = std::make_shared<size_t>(0);
+	steps->push_back([=]() {
+		Editor *ed = pw->editor();
+		m3d_scene *s = ed->doc.scene();
+		pw->hide(); /* the Studio viewport stops drawing too, so nothing holds the model */
+		*cachedShown = m3d_asset_cache_models();
+		setItemsVisible(ed->doc.source(), false); /* like the eye icon in the Sources list */
+		R->check(!obs_source_showing(ed->doc.source()), "3D scene off screen");
+		Lock l(s);
+		*tHide = s->anim.time; /* the item is hidden on the next video tick */
+	});
+	steps->push_back([=]() {
+		Editor *ed = pw->editor();
+		m3d_scene *s = ed->doc.scene();
+		float t;
+		bool playing;
+		{
+			Lock l(s);
+			t = s->anim.time;
+			playing = s->anim.playing;
+		}
+		R->check(*tHide > 0.5f && !playing && t - *tHide < 0.1f, "hidden: animation paused, the clock stands still",
+			 "%.3f s -> %.3f s, playing %d", *tHide, t, playing);
+		*tHide = t;
+		uint64_t now = os_gettime_ns();
+		m3d_asset_cache_trim_now(now);
+		m3d_asset_cache_trim_now(now + 31000000000ULL);
+		size_t after = m3d_asset_cache_models();
+		R->check(after < *cachedShown, "hidden: the model is freed after the idle time", "cached %zu (was %zu)",
+			 after, *cachedShown);
+		setItemsVisible(ed->doc.source(), true);
+		pw->show();
+	});
+	steps->push_back([=]() {
+		Editor *ed = pw->editor();
+		m3d_scene *s = ed->doc.scene();
+		bool back = nodeHasAsset(ed, *model);
+		Lock l(s);
+		/* one 1.5 s step after showing it again: resumed from the paused frame, not restarted / not skipped */
+		R->check(s->anim.playing && s->anim.time > *tHide + 0.5f && s->anim.time < *tHide + 1.7f && back,
+			 "shown again: resumes from the same frame, model reloaded", "playing %d, %.2f s (paused at %.2f s), model %d",
+			 s->anim.playing, s->anim.time, *tHide, back);
+		s->anim.playing = false;
 	});
 
 	auto idx = std::make_shared<size_t>(0);
