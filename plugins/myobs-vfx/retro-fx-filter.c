@@ -1383,11 +1383,12 @@ static void render_datamosh(struct rfx *f, uint32_t cx, uint32_t cy)
 			sf("dm_range", fmaxf(f->dm_range / 4.0f, 1.0f));
 			if (!(f->dm_repeat && f->have_motion)) {
 				stex("aux_tex", prev_s);
-				f->have_motion = rpass(f->tr_motion, "DmMotion", cur_s, mw, mh);
+				f->have_motion = rpass(f->tr_motion, f->dm_block == 8 ? "DmMotion2" : "DmMotion", cur_s, mw, mh);
 			}
 			const float a = f->ar_amount * f->ar_value;
 			sf("dm_amp", f->dm_amp * (1.0f + 2.0f * a));
-			sf("dm_resid", f->dm_resid);
+			/* repeat (bloom): only the frozen motion repeats, a live residual on stale vectors turns to mush */
+			sf("dm_resid", f->dm_repeat ? 0.0f : f->dm_resid);
 			sf("dm_intra", f->dm_intra * 0.25f);
 			sf("dm_leak", f->dm_leak * 0.2f);
 			sf("dm_smooth", f->dm_smooth ? 1.0f : 0.0f);
@@ -1395,6 +1396,11 @@ static void render_datamosh(struct rfx *f, uint32_t cx, uint32_t cy)
 			stex("aux2_tex", gs_texrender_get_texture(f->tr_motion));
 			stex("aux3_tex", cur_s);
 			stex("pal_tex", prev_s);
+			/* libobs clears every effect value after each technique: set the shared ones again */
+			sv2("dim", (float)cx, (float)cy);
+			sv2("sdim", (float)sw, (float)sh);
+			sv2("mdim", (float)mw, (float)mh);
+			sf("dm_bs", bs);
 			if (f->have_motion && rpass(f->tr_pp[f->pp ^ 1], "DmMosh", in, cx, cy))
 				f->pp ^= 1;
 			f->sp ^= 1;
@@ -1523,6 +1529,9 @@ static void rfx_render_inner(struct rfx *f)
 	}
 
 	if (!cx || !cy || !g_effect || rfx_is_noop(f)) {
+		/* idle (e.g. datamosh between bursts): give the persistent targets back */
+		if (f->alloc)
+			release_state(f);
 		obs_source_skip_video_filter(f->context);
 		f->tick_pending = false;
 		return;

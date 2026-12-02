@@ -1218,12 +1218,13 @@ float4 PSPixelate(VertData v_in) : TARGET
  *  DmMosh:   warps the mosh buffer (aux_tex) by the motion (aux2_tex) and adds the
  *            low frequency residual, refreshes intra blocks                       */
 
-float dm_cost(float2 bo, float2 d)
+/* ns x ns samples (a literal at every call, so the loops unroll): one per small pixel, max 4 x 4 */
+float dm_cost(float2 bo, float2 d, int ns)
 {
 	float c = 0.0;
-	float st = dm_bs / 4.0;
-	for (int j = 0; j < 4; j++) {
-		for (int i = 0; i < 4; i++) {
+	float st = dm_bs / float(ns);
+	for (int j = 0; j < ns; j++) {
+		for (int i = 0; i < ns; i++) {
 			float2 q = bo + (float2(float(i), float(j)) + 0.5) * st;
 			float3 a = image.SampleLevel(lin, q / sdim, 0.0).rgb;
 			float3 b = aux_tex.SampleLevel(lin, (q + d) / sdim, 0.0).rgb;
@@ -1231,13 +1232,13 @@ float dm_cost(float2 bo, float2 d)
 			c += e.r * 0.3 + e.g * 0.5 + e.b * 0.2;
 		}
 	}
-	return c / 16.0;
+	return c / float(ns * ns);
 }
 
-float4 PSDmMotion(VertData v_in) : TARGET
+float4 dm_search(float2 uv, int ns)
 {
-	float2 bo = floor(v_in.uv * mdim) * dm_bs;
-	float c0 = dm_cost(bo, float2(0.0, 0.0));
+	float2 bo = floor(uv * mdim) * dm_bs;
+	float c0 = dm_cost(bo, float2(0.0, 0.0), ns);
 	float2 best = float2(0.0, 0.0);
 	float bc = c0;
 	float st = max(dm_range * 0.5, 1.0);
@@ -1248,7 +1249,7 @@ float4 PSDmMotion(VertData v_in) : TARGET
 			float2 dir = float2(cos(ang), sin(ang));
 			dir = float2(dir.x > 0.3 ? 1.0 : (dir.x < -0.3 ? -1.0 : 0.0), dir.y > 0.3 ? 1.0 : (dir.y < -0.3 ? -1.0 : 0.0));
 			float2 cand = center + dir * st;
-			float cc = dm_cost(bo, cand);
+			float cc = dm_cost(bo, cand, ns);
 			if (cc < bc) {
 				bc = cc;
 				best = cand;
@@ -1262,11 +1263,27 @@ float4 PSDmMotion(VertData v_in) : TARGET
 	return float4(best / sdim, min(bc, c0), c0);
 }
 
+float4 PSDmMotion(VertData v_in) : TARGET
+{
+	return dm_search(v_in.uv, 4);
+}
+
+/* 8 px blocks are 2 x 2 small pixels */
+float4 PSDmMotion2(VertData v_in) : TARGET
+{
+	return dm_search(v_in.uv, 2);
+}
+
 float4 PSDmMosh(VertData v_in) : TARGET
 {
 	float2 uv = v_in.uv;
-	float4 m = dm_smooth > 0.5 ? aux2_tex.Sample(lin, uv) : aux2_tex.Sample(pnt, uv);
+	/* motion texel of this block (mdim is rounded up, so map through the block grid) */
+	float2 bu = uv * sdim / dm_bs;
+	float4 m = dm_smooth > 0.5 ? aux2_tex.Sample(lin, bu / mdim) : aux2_tex.Sample(pnt, (floor(bu) + 0.5) / mdim);
 	float2 d = m.xy * dm_amp;
+	/* whole pixel moves keep the smear crisp (bilinear would blur it more every frame) */
+	if (dm_smooth < 0.5)
+		d = round(d * dim) / dim;
 	float4 o = aux_tex.Sample(lin, uv + d);
 
 	/* low frequency residual: what a P-frame would add on top of the prediction */
@@ -1306,4 +1323,5 @@ technique DGlitch { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSDGl
 technique AGlitch { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSAGlitch(v_in); } }
 technique Pixelate { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSPixelate(v_in); } }
 technique DmMotion { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSDmMotion(v_in); } }
+technique DmMotion2 { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSDmMotion2(v_in); } }
 technique DmMosh { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSDmMosh(v_in); } }
