@@ -64,7 +64,8 @@ StudioWindow::StudioWindow(obs_source_t *src) : QMainWindow(nullptr)
 
 	auto *outDock = new QDockWidget(T("Studio.Outliner"), this);
 	outDock->setObjectName("studioOutliner");
-	outDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
+	outDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable |
+			     QDockWidget::DockWidgetClosable); /* View > Windows reopens it */
 	outliner_ = new Outliner(ed_.get(), outDock);
 	outDock->setWidget(outliner_);
 	addDockWidget(Qt::RightDockWidgetArea, outDock);
@@ -72,7 +73,8 @@ StudioWindow::StudioWindow(obs_source_t *src) : QMainWindow(nullptr)
 	auto *propDock = new QDockWidget(T("Studio.TabObject"), this);
 	propDock->setWindowTitle(QString::fromUtf8("Properties"));
 	propDock->setObjectName("studioProperties");
-	propDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
+	propDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable |
+			      QDockWidget::DockWidgetClosable);
 	props_ = new PropertiesPanel(ed_.get(), propDock);
 	props_->setMinimumWidth(330);
 	propDock->setWidget(props_);
@@ -315,6 +317,32 @@ void StudioWindow::buildMenus()
 	autoPerspAct_->setCheckable(true);
 	autoPerspAct_->setChecked(true);
 	connect(autoPerspAct_, &QAction::toggled, this, [vp](bool on) { vp->autoPersp = on; });
+
+	/* View > Windows: every panel (and the header bar) can be closed and reopened here. Built on open so docks
+	 * added later show up too, and a window hidden through the dock title / right-click menu is never lost. */
+	view->addSeparator();
+	QMenu *wins = view->addMenu("&Windows");
+	connect(wins, &QMenu::aboutToShow, this, [this, wins]() {
+		wins->clear();
+		QList<QDockWidget *> docks = findChildren<QDockWidget *>(QString(), Qt::FindDirectChildrenOnly);
+		for (QDockWidget *d : docks)
+			wins->addAction(d->toggleViewAction());
+		for (QToolBar *tb : findChildren<QToolBar *>(QString(), Qt::FindDirectChildrenOnly))
+			wins->addAction(tb->toggleViewAction());
+		wins->addSeparator();
+		wins->addAction("Show All Windows", this, [this, docks]() {
+			for (QDockWidget *d : docks) {
+				d->show();
+				d->raise();
+			}
+			for (QToolBar *tb : findChildren<QToolBar *>(QString(), Qt::FindDirectChildrenOnly))
+				tb->show();
+		});
+		wins->addAction("Close All Windows", this, [docks]() {
+			for (QDockWidget *d : docks)
+				d->hide();
+		});
+	});
 
 	QMenu *anim = mb->addMenu(T("Studio.AnimMenu"));
 	anim->addAction(QString(T("Studio.AnimPlay")) + "\tSpace", this, [ed]() { ed->togglePlay(); });

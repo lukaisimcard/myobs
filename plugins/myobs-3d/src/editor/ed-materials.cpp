@@ -518,7 +518,8 @@ QDockWidget *CreateMaterialsDock(QMainWindow *win, Editor *ed, QDockWidget *belo
 {
 	auto *dock = new QDockWidget(T("Studio.Materials"), win);
 	dock->setObjectName("studioMaterials");
-	dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
+	dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable |
+			  QDockWidget::DockWidgetClosable); /* View > Windows reopens it */
 	dock->setWidget(new MaterialsPanel(ed, dock));
 	win->addDockWidget(Qt::RightDockWidgetArea, dock);
 	if (below)

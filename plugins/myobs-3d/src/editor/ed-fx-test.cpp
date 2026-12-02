@@ -6,6 +6,9 @@
 #include "ed-editor.hpp"
 
 #include <QApplication>
+#include <QDockWidget>
+#include <QMenu>
+#include <QMenuBar>
 #include <QImage>
 #include <QPointer>
 #include <QTimer>
@@ -77,6 +80,33 @@ static void runFxTest(const std::string &dir)
 	QPointer<StudioWindow> pw(w);
 	Editor *ed = w->editor();
 	Viewport *vp = w->viewport();
+
+	/* View > Windows: Close All hides every dock, Show All brings them back */
+	{
+		QMenu *wins = nullptr;
+		for (QMenu *m : w->menuBar()->findChildren<QMenu *>())
+			if (m->title() == "&Windows")
+				wins = m;
+		auto run = [&](const char *text) {
+			QMetaObject::invokeMethod(wins, "aboutToShow");
+			for (QAction *a : wins->actions())
+				if (a->text() == text)
+					a->trigger();
+		};
+		QList<QDockWidget *> docks = w->findChildren<QDockWidget *>(QString(), Qt::FindDirectChildrenOnly);
+		int shown = 0, hidden = 0;
+		if (wins) {
+			run("Close All Windows");
+			for (QDockWidget *d : docks)
+				hidden += d->isHidden();
+			run("Show All Windows");
+			for (QDockWidget *d : docks)
+				shown += !d->isHidden();
+		}
+		blog(LOG_INFO, "[myobs-3d] fx test: windows menu %s, %d docks, closed %d, reopened %d -> %s",
+		     wins ? "found" : "MISSING", (int)docks.size(), hidden, shown,
+		     wins && docks.size() >= 4 && hidden == (int)docks.size() && shown == (int)docks.size() ? "OK" : "FAIL");
+	}
 
 	/* base scene */
 	ed->cursor = V3(0, 0, 0);
