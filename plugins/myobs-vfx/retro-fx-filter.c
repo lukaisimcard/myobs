@@ -1463,21 +1463,12 @@ static void render_bloom(struct rfx *f, uint32_t cx, uint32_t cy)
 	vfx_scratch_put(tr_in);
 }
 
-static void render_ntsc(struct rfx *f, uint32_t cx, uint32_t cy)
+static bool ntsc_params(struct rfx *f, uint32_t cx, uint32_t cy, uint32_t sw, float a)
 {
-	gs_texrender_t *tr_in;
-	gs_texture_t *in = vfx_render_input_scratch(f->context, &tr_in, cx, cy, 0);
-	if (!in)
-		return;
-	const float a = f->ar_amount * f->ar_value;
-	uint32_t sw = (uint32_t)fmaxf(f->nt_sw, 64.0f);
-	if (sw > cx * 2)
-		sw = cx * 2;
-	gs_texrender_t *sig = vfx_scratch_get(GS_RGBA16F, GS_ZS_NONE, sw, cy);
 	common_params(f, cx, cy);
 	sf("nt_sw", (float)sw);
 	sf("nt_freq", 0.25f);
-	sf("nt_phase", f->nt_tune * (float)M_PI);
+	sf("nt_phase", f->nt_tune * (float)M_PI * 0.5f);
 	sf("nt_frame", f->nt_frame);
 	sf("nt_noise", f->nt_noise + 0.5f * a);
 	sf("nt_tune", f->nt_tune);
@@ -1490,7 +1481,23 @@ static void render_ntsc(struct rfx *f, uint32_t cx, uint32_t cy)
 	sf("nt_sat", f->nt_sat);
 	sf("nt_bright", f->nt_bright);
 	sf("nt_tint", f->nt_tint);
-	if (sig && rpass(sig, "NtscEncode", in, sw, cy)) {
+	return true;
+}
+
+static void render_ntsc(struct rfx *f, uint32_t cx, uint32_t cy)
+{
+	gs_texrender_t *tr_in;
+	gs_texture_t *in = vfx_render_input_scratch(f->context, &tr_in, cx, cy, 0);
+	if (!in)
+		return;
+	const float a = f->ar_amount * f->ar_value;
+	uint32_t sw = (uint32_t)fmaxf(f->nt_sw, 64.0f);
+	if (sw > cx * 2)
+		sw = cx * 2;
+	gs_texrender_t *sig = vfx_scratch_get(GS_RGBA16F, GS_ZS_NONE, sw, cy);
+	if (sig && ntsc_params(f, cx, cy, sw, a) && rpass(sig, "NtscEncode", in, sw, cy)) {
+		/* every technique end clears the effect params: set them again for the decode */
+		ntsc_params(f, cx, cy, sw, a);
 		stex("aux_tex", gs_texrender_get_texture(sig));
 		rdraw("NtscDecode", in, cx, cy);
 	} else {

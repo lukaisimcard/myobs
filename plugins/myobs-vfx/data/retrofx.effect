@@ -662,27 +662,36 @@ float nt_luma(float x, float y)
 float4 PSNtscDecode(VertData v_in) : TARGET
 {
 	float y = v_in.uv.y;
-	float x = floor(v_in.uv.x * nt_sw);
 	float ln = floor(y * dim.y);
+	/* signal position of this output pixel (samples sit at x + 0.5) */
+	float fx = v_in.uv.x * nt_sw - 0.5;
+	float x = floor(fx);
+	float t = fx - x;
 
-	float Y = nt_luma(x, y);
+	/* luma: interpolated between the two nearest samples, so it is not blocky when the
+	 * signal has fewer samples than the output has pixels */
+	float Y0 = lerp(nt_luma(x, y), nt_luma(x + 1.0, y), t);
+	float Y = Y0;
 	if (nt_ring > 0.0) {
 		float d = nt_ring_dist;
-		Y += nt_ring * (Y - 0.5 * (nt_luma(x - d, y) + nt_luma(x + d, y)));
+		Y += nt_ring * (Y0 - 0.5 * (nt_luma(x - d + t, y) + nt_luma(x + d + t, y)));
 	}
 	if (nt_ghost > 0.0)
-		Y = (Y + nt_ghost * nt_luma(x - nt_ghost_dist, y)) / (1.0 + nt_ghost * 0.6);
+		Y = (Y + nt_ghost * nt_luma(x - nt_ghost_dist + t, y)) / (1.0 + nt_ghost);
 
-	/* chroma: demodulate with a mistuned local oscillator over a window (bleed) */
-	float freq = nt_freq * (1.0 + nt_tune * 0.02);
+	/* chroma: demodulate with a (mistuned) local oscillator over a window around the delayed
+	 * position (bleed). Phase is taken at the whole sample actually read, so a fractional
+	 * delay never rotates the hue; the window weights carry the sub sample shift. */
+	float freq = nt_freq * (1.0 + nt_tune * 0.0015);
+	float c = fx + nt_cdelay;
+	float cb = floor(c);
 	float2 iq = float2(0.0, 0.0);
 	float wsum = 0.0;
-	for (int k = -16; k <= 16; k++) {
-		float fk = float(k);
-		if (abs(fk) <= nt_bleed) {
-			float xs = x + fk + nt_cdelay;
-			float w = 1.0 - abs(fk) / (nt_bleed + 1.0);
-			float s = nt_sig(xs, y) - Y;
+	for (int k = -16; k <= 17; k++) {
+		float xs = cb + float(k);
+		float w = 1.0 - abs(xs - c) / (nt_bleed + 1.0);
+		if (w > 0.0) {
+			float s = nt_sig(xs, y) - Y0;
 			float ph = nt_ph(xs, ln, freq) + nt_phase;
 			iq += s * float2(cos(ph), sin(ph)) * w;
 			wsum += w;
@@ -715,14 +724,16 @@ float4 PSBoot(VertData v_in) : TARGET
 	if (p < cb_vend) {
 		float t = ease_io(p / max(cb_vend, 0.001));
 		sy = lerp(1.0, miny, t);
-		bright = 1.0 + 2.5 * t;
-		wash = t * 0.6;
+		/* the picture stays readable while it squashes, then flares up as it gets thin */
+		float t4 = t * t * t * t;
+		bright = 1.0 + 1.5 * t4;
+		wash = t4 * 0.5;
 	} else if (p < cb_hend) {
 		float t = ease_io((p - cb_vend) / max(cb_hend - cb_vend, 0.001));
 		sy = miny;
 		sx = lerp(1.0, minx, t);
-		bright = 3.5 + 2.0 * t;
-		wash = 0.6 + 0.4 * t;
+		bright = 2.5 + 3.0 * t;
+		wash = 0.5 + 0.5 * t;
 	} else {
 		float t = saturate((p - cb_hend) / max(1.0 - cb_hend, 0.001));
 		sy = miny;
