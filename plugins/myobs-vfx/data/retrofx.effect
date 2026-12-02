@@ -870,9 +870,6 @@ float4 PSCodec(VertData v_in) : TARGET
 			mean += c;
 			diff += abs(l - luma(pc));
 		}
-	/* sizes are in pixels of a 480 line tape picture, so the look holds at any resolution */
-	float k = max(dim.y / 480.0, 0.5);
-
 	}
 	mean /= 16.0;
 	diff /= 16.0;
@@ -904,6 +901,9 @@ float4 PSVHS(VertData v_in) : TARGET
 	float ypx = v_in.uv.y * dim.y;
 	float ln = floor(ypx);
 	float tf = floor(time * 30.0);
+
+	/* sizes are in pixels of a 480 line tape picture, so the look holds at any resolution */
+	float k = max(dim.y / 480.0, 0.5);
 
 	/* tracking: small per ln wobble */
 	uv.x += (hash12(float2(ln, tf)) - 0.5) * vh_track * 2.0 * k / dim.x;

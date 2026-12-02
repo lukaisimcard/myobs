@@ -1589,7 +1589,6 @@ static void rfx_render_inner(struct rfx *f)
 	f->tick_pending = false;
 }
 
-/* ------------------------------------------------------------------ */
 static void rfx_render(void *data, gs_effect_t *effect)
 {
 	UNUSED_PARAMETER(effect);
@@ -1620,6 +1619,7 @@ static void rfx_render(void *data, gs_effect_t *effect)
 		vfx_draw_texture(t, cx, cy);
 }
 
+/* ------------------------------------------------------------------ */
 /* properties                                                         */
 
 static obs_property_t *slider(obs_properties_t *props, const char *key, const char *text, double min, double max,
