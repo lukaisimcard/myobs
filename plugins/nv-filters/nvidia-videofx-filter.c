@@ -190,6 +190,13 @@ struct nvvfx_data {
 	volatile bool worker_exit;
 	NvCV_Status ai_err;
 
+	/* MYOBS_NV_STRESS test hook: a thread that keeps changing settings and
+	 * the parent's file (resizes) like a user would, from a non-graphics
+	 * thread */
+	bool stress_valid;
+	pthread_t stress;
+	volatile bool stress_exit;
+
 	struct {
 		gs_eparam_t *prev, *srcimg, *bgtex, *blur_src, *texel, *proc_texel;
 		gs_eparam_t *blur_dir, *blur_step, *blur_taps, *blur_tent;
@@ -322,6 +329,11 @@ static void nvvfx_filter_actual_destroy(void *data)
 	os_atomic_set_bool(&filter->processing_stop, true);
 
 	/* myobs: stop the inference worker before the SDK objects go away */
+	if (filter->stress_valid) {
+		os_atomic_set_bool(&filter->stress_exit, true);
+		pthread_join(filter->stress, NULL);
+		filter->stress_valid = false;
+	}
 	if (filter->worker_valid) {
 		os_atomic_set_bool(&filter->worker_exit, true);
 		os_event_signal(filter->worker_event);
@@ -511,6 +523,47 @@ static void *nvvfx_worker_thread(void *data)
 	return NULL;
 }
 
+static void *nvvfx_stress_thread(void *data)
+{
+	struct nvvfx_data *filter = data;
+	const char *fa = getenv("MYOBS_NV_STRESS_A");
+	const char *fb = getenv("MYOBS_NV_STRESS_B");
+	const char *img = getenv("MYOBS_NV_STRESS_IMG");
+	uint32_t i = 0;
+	os_sleep_ms(3000);
+	while (!os_atomic_load_bool(&filter->stress_exit)) {
+		obs_data_t *s = obs_data_create();
+		obs_data_set_int(s, S_MODE, i % 4);
+		obs_data_set_double(s, S_THRESHOLDFX, (i % 3) ? 1.0 : 0.6);
+		obs_data_set_int(s, S_PROCESSING, 1 + i % 3);
+		obs_data_set_int(s, S_PROC_SCALE, (i / 2) % 2 ? 50 : 100);
+		obs_data_set_double(s, S_TEMPORAL, (i % 2) * 0.6);
+		obs_data_set_double(s, S_REFINE, ((i + 1) % 2) * 0.8);
+		obs_data_set_double(s, S_FEATHER, (double)(i % 5));
+		obs_data_set_double(s, S_EXPAND, (double)(i % 7) - 3.0);
+		obs_data_set_double(s, S_DECON, (i % 3) * 0.5);
+		obs_data_set_int(s, S_BG_MODE, i % 5);
+		obs_data_set_string(s, S_BG_IMAGE, img ? img : "");
+		obs_data_set_string(s, S_BG_SOURCE, "AltBg");
+		obs_data_set_double(s, S_LIGHTWRAP, (i % 2) * 0.5);
+		obs_source_update(filter->context, s);
+		obs_data_release(s);
+
+		obs_source_t *parent = obs_filter_get_parent(filter->context);
+		if (parent && fa && fb && i % 3 == 0) {
+			obs_data_t *ps = obs_data_create();
+			obs_data_set_string(ps, "file", (i / 3) % 2 ? fb : fa);
+			obs_source_update(parent, ps);
+			obs_data_release(ps);
+		}
+		if (i % 20 == 0)
+			info("stress iteration %u", i);
+		i++;
+		os_sleep_ms(120);
+	}
+	return NULL;
+}
+
 static void *nvvfx_filter_create(obs_data_t *settings, obs_source_t *context, enum nvvfx_fx_id id)
 {
 	struct nvvfx_data *filter = (struct nvvfx_data *)bzalloc(sizeof(*filter));
@@ -629,6 +682,9 @@ static void *nvvfx_filter_create(obs_data_t *settings, obs_source_t *context, en
 			warn("could not start the inference thread, running synchronously");
 		}
 	}
+	if (id == S_FX_AIGS && getenv("MYOBS_NV_STRESS") &&
+	    pthread_create(&filter->stress, NULL, nvvfx_stress_thread, filter) == 0)
+		filter->stress_valid = true;
 
 	return filter;
 }
@@ -1599,7 +1655,10 @@ static void nvvfx_filter_render(void *data, gs_effect_t *effect, bool has_blur)
 	const bool interval_hit = has_blur || filter->processing_counter % filter->processing_interval == 0;
 	const long ai_before = filter->async_ai ? os_atomic_load_long(&filter->ai_state) : 0;
 	const bool want_process = frame_ready && interval_hit && ai_before != 1;
-	const bool need_unorm = !filter->initial_render || want_process;
+	/* myobs: no mask yet (start, resize, reload): do this one frame
+	 * synchronously so the output never blinks empty */
+	const bool sync_now = filter->async_ai && !filter->mask_valid && ai_before != 1;
+	const bool need_unorm = !filter->initial_render || want_process || sync_now;
 	gs_texrender_reset(render);
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
@@ -1701,7 +1760,16 @@ static void nvvfx_filter_render(void *data, gs_effect_t *effect, bool has_blur)
 	/* 3. Process FX (outputs a mask) & draw. */
 	if (filter->initial_render && filter->images_allocated) {
 		bool draw = true;
-		if (filter->async_ai) {
+		if (sync_now) {
+			pthread_mutex_lock(&filter->run_mutex);
+			os_atomic_set_long(&filter->ai_state, 0);
+			draw = process_texture(filter);
+			pthread_mutex_unlock(&filter->run_mutex);
+			if (frame_ready) {
+				filter->processing_counter = 1;
+				filter->got_new_frame = false;
+			}
+		} else if (filter->async_ai) {
 			/* myobs: AI runs on the worker; composite the latest mask */
 			if (!process_async(filter, want_process)) {
 				os_atomic_set_bool(&filter->processing_stop, true);
