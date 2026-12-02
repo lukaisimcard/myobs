@@ -1,0 +1,1283 @@
+/*
+ * myobs Retro Effects: one filter, many looks (see retro-fx-filter.c).
+ *
+ * Every technique takes the premultiplied input in `image`. Single pass looks draw straight
+ * from the filter input; CRT / NTSC / bloom / retro codec / datamosh / interlace use extra
+ * passes driven from C.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d aux_tex;   /* bloom / previous frame / palette strip / mosh buffer */
+uniform texture2d aux2_tex;  /* motion field / small previous frame */
+uniform texture2d aux3_tex;  /* small current frame */
+uniform texture2d pal_tex;   /* 16 x 1 palette */
+uniform texture2d glyph_tex; /* 64 glyphs, 32 x 32 SDF each */
+
+uniform float2 dim;   /* output size in pixels */
+uniform float2 sdim;  /* size of the small (codec / datamosh) buffers */
+uniform float2 texel; /* blur / downsample texel */
+uniform float time;
+uniform float seed;
+
+/* chromatic aberration */
+uniform float ca_mode;
+uniform float2 ca_r;
+uniform float2 ca_g;
+uniform float2 ca_b;
+uniform float2 ca_center;
+uniform float ca_falloff;
+uniform float ca_spectral;
+
+/* interlace */
+uniform float il_thick;
+uniform float il_bright;
+uniform float il_alpha;
+uniform float il_field;
+uniform float il_comb;
+
+/* posterize */
+uniform float po_levels;
+uniform float po_mode;
+uniform float4 po_c1;
+uniform float4 po_c2;
+uniform float po_dither;
+uniform float po_smooth;
+
+/* dither */
+uniform float di_size;
+uniform float di_levels;
+uniform float di_pattern;
+uniform float di_pal_count; /* 0: per channel levels */
+uniform float di_mono;
+uniform float di_contrast;
+uniform float di_gamma;
+uniform float di_strength;
+uniform float di_snap;
+
+/* crt */
+uniform float crt_curve;
+uniform float crt_corner;
+uniform float crt_vig;
+uniform float crt_mask;
+uniform float crt_mask_str;
+uniform float crt_mask_size;
+uniform float crt_lines;
+uniform float crt_scan;
+uniform float crt_bloom;
+uniform float crt_black;
+uniform float crt_white;
+uniform float crt_boost;
+uniform float crt_border;
+
+/* ntsc */
+uniform float nt_sw;
+uniform float nt_freq;
+uniform float nt_phase;
+uniform float nt_frame;
+uniform float nt_noise;
+uniform float nt_tune;
+uniform float nt_bleed;
+uniform float nt_cdelay;
+uniform float nt_ring;
+uniform float nt_ring_dist;
+uniform float nt_ghost;
+uniform float nt_ghost_dist;
+uniform float nt_sat;
+uniform float nt_bright;
+uniform float nt_tint;
+
+/* cathode boot */
+uniform float cb_p;
+uniform float cb_vend;
+uniform float cb_hend;
+uniform float cb_th;
+uniform float cb_tv;
+uniform float cb_glow;
+uniform float4 cb_glow_col;
+uniform float4 cb_bg;
+
+/* matrix rain */
+uniform float mx_cell;
+uniform float mx_speed;
+uniform float mx_trail;
+uniform float mx_density;
+uniform float mx_min;
+uniform float mx_head;
+uniform float mx_flicker;
+uniform float mx_src;
+uniform float4 mx_color;
+uniform float4 mx_bg;
+uniform float mx_black;
+uniform float mx_white;
+uniform float mx_glow;
+uniform float mx_set_start;
+uniform float mx_set_count;
+uniform float mx_mirror;
+
+/* retro codec */
+uniform float rc_levels;
+uniform float rc_solid;
+uniform float rc_skip;
+uniform float rc_key;
+uniform float rc_dither;
+
+/* vhs */
+uniform float2 vh_jitter;
+uniform float4 vh_wrinkle; /* strength, center y (uv), half size (uv), phase */
+uniform float vh_pop;
+uniform float vh_hs1;
+uniform float vh_hs1a;
+uniform float vh_hs2;
+uniform float vh_hs2off;
+uniform float vh_hs2a;
+uniform float vh_bleed;
+uniform float vh_cshift;
+uniform float vh_soft;
+uniform float vh_noise;
+uniform float vh_sat;
+uniform float vh_track;
+
+/* bloom */
+uniform float bl_thr;
+uniform float bl_knee;
+uniform float bl_mode;
+uniform float3 bl_weights;
+uniform float bl_intensity;
+uniform float4 bl_tint;
+
+/* scanlines */
+uniform float sc_period;
+uniform float sc_speed;
+uniform float sc_int;
+uniform float sc_profile;
+uniform float sc_angle;
+uniform float sc_keep;
+
+/* digital glitch */
+uniform float dg_amount;
+uniform float dg_disp;
+uniform float2 dg_bw;
+uniform float2 dg_bh;
+uniform float2 dg_rate;
+uniform float dg_drift;
+uniform float2 dg_dh;
+uniform float dg_corrupt;
+uniform float dg_rgb;
+
+/* analog glitch */
+uniform float ag_disp;
+uniform float3 ag_w1;
+uniform float4 ag_w2;
+uniform float ag_int;
+uniform float ag_line;
+uniform float ag_ialpha;
+uniform float ag_drift;
+uniform float ag_desat;
+
+/* pixelate */
+uniform float px_size;
+uniform float px_gap;
+uniform float px_shape;
+uniform float px_avg;
+
+/* datamosh */
+uniform float dm_bs;
+uniform float dm_range;
+uniform float2 mdim;
+uniform float dm_amp;
+uniform float dm_resid;
+uniform float dm_intra;
+uniform float dm_leak;
+uniform float dm_smooth;
+
+sampler_state lin {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+sampler_state pnt {
+	Filter   = Point;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+/* ---------------------------------------------------------------- */
+/* helpers                                                          */
+
+float hash11(float p)
+{
+	p = frac(p * 0.1031 + seed * 0.0173);
+	p *= p + 33.33;
+	p *= p + p;
+	return frac(p);
+}
+
+float hash12(float2 p)
+{
+	float3 p3 = frac(float3(p.x, p.y, p.x) * 0.1031 + seed * 0.0137);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return frac((p3.x + p3.y) * p3.z);
+}
+
+float hash13(float3 p3)
+{
+	p3 = frac(p3 * 0.1031 + seed * 0.0119);
+	p3 += dot(p3, p3.zyx + 31.32);
+	return frac((p3.x + p3.y) * p3.z);
+}
+
+float vnoise(float x)
+{
+	float i = floor(x);
+	float f = frac(x);
+	return lerp(hash11(i), hash11(i + 1.0), f * f * (3.0 - 2.0 * f));
+}
+
+float fbm1(float x)
+{
+	return vnoise(x) * 0.65 + vnoise(x * 2.13 + 17.0) * 0.35;
+}
+
+float luma(float3 c)
+{
+	return dot(c, float3(0.299, 0.587, 0.114));
+}
+
+float4 unpre(float4 c)
+{
+	return c.a > 0.0001 ? float4(c.rgb / c.a, c.a) : float4(0.0, 0.0, 0.0, 0.0);
+}
+
+float4 pre(float3 rgb, float a)
+{
+	return float4(saturate(rgb) * a, a);
+}
+
+float4 tex(float2 uv)
+{
+	return image.Sample(lin, uv);
+}
+
+float4 texl(float2 uv)
+{
+	return image.SampleLevel(lin, uv, 0.0);
+}
+
+float3 rgb2yiq(float3 c)
+{
+	return float3(dot(c, float3(0.299, 0.587, 0.114)), dot(c, float3(0.596, -0.274, -0.322)),
+		      dot(c, float3(0.211, -0.523, 0.312)));
+}
+
+float3 yiq2rgb(float3 c)
+{
+	return float3(c.x + 0.956 * c.y + 0.621 * c.z, c.x - 0.272 * c.y - 0.647 * c.z,
+		      c.x - 1.106 * c.y + 1.703 * c.z);
+}
+
+float bayer2(float2 a)
+{
+	a = floor(a);
+	return frac(a.x / 2.0 + a.y * a.y * 0.75);
+}
+
+float bayer4(float2 a)
+{
+	return bayer2(0.5 * a) * 0.25 + bayer2(a);
+}
+
+float bayer8(float2 a)
+{
+	return bayer4(0.5 * a) * 0.25 + bayer2(a);
+}
+
+/* interleaved gradient noise: cheap, blue-noise like */
+float ign(float2 p)
+{
+	return frac(52.9829189 * frac(dot(floor(p), float2(0.06711056, 0.00583715))));
+}
+
+/* ---------------------------------------------------------------- */
+/* plain draws                                                      */
+
+float4 PSDraw(VertData v_in) : TARGET
+{
+	return image.Sample(lin, v_in.uv);
+}
+
+float4 PSDrawPoint(VertData v_in) : TARGET
+{
+	return image.Sample(pnt, v_in.uv);
+}
+
+/* 2x2 box downsample (texel = half a source texel of the target) */
+float4 PSDown(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	return (tex(uv + float2(-texel.x, -texel.y)) + tex(uv + float2(texel.x, -texel.y)) +
+		tex(uv + float2(-texel.x, texel.y)) + tex(uv + float2(texel.x, texel.y))) * 0.25;
+}
+
+/* ---------------------------------------------------------------- */
+/* Chromatic aberration                                             */
+
+float4 PSCA(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 o_r, o_g, o_b;
+	if (ca_mode < 0.5) {
+		o_r = ca_r / dim;
+		o_g = ca_g / dim;
+		o_b = ca_b / dim;
+	} else {
+		/* radial, measured in pixels so the fringes are round on any aspect */
+		float2 d = (uv - ca_center) * dim;
+		float len = length(d);
+		float hd = length(dim * 0.5);
+		float k = pow(saturate(len / hd), ca_falloff);
+		float2 dir = len > 0.001 ? d / len : float2(0.0, 0.0);
+		o_r = dir * ca_r.x * k / dim;
+		o_g = dir * ca_g.x * k / dim;
+		o_b = dir * ca_b.x * k / dim;
+	}
+
+	if (ca_spectral < 0.5) {
+		float4 r = tex(uv - o_r);
+		float4 g = tex(uv - o_g);
+		float4 b = tex(uv - o_b);
+		return float4(r.r, g.g, b.b, max(r.a, max(g.a, b.a)));
+	}
+
+	/* spectral: 9 samples along a curve through the r, g and b offsets, weighted by
+	 * overlapping channel responses, so fringes blend smoothly instead of 3 hard copies */
+	float2 mid = 2.0 * o_g - 0.5 * (o_r + o_b);
+	float3 acc = float3(0.0, 0.0, 0.0);
+	float3 wsum = float3(0.0, 0.0, 0.0);
+	float a = 0.0;
+	for (int i = 0; i < 9; i++) {
+		float t = (float(i) + 0.5) / 9.0;
+		float2 o = (1.0 - t) * (1.0 - t) * o_r + 2.0 * t * (1.0 - t) * mid + t * t * o_b;
+		float4 s = texl(uv - o);
+		float3 w = float3(saturate(1.0 - t * 2.0), saturate(1.0 - abs(t - 0.5) * 2.0),
+				  saturate(t * 2.0 - 1.0)) + 0.0001;
+		acc += s.rgb * w;
+		wsum += w;
+		a = max(a, s.a);
+	}
+	return float4(min(acc / wsum, a), a);
+}
+
+/* ---------------------------------------------------------------- */
+/* Interlace (aux_tex: previous frame for motion combing)            */
+
+float4 PSInterlace(VertData v_in) : TARGET
+{
+	float row = floor(v_in.uv.y * dim.y / max(il_thick, 1.0));
+	float other = fmod(row + il_field, 2.0);
+	float4 c = tex(v_in.uv);
+	if (other >= 1.0) {
+		if (il_comb > 0.5)
+			c = aux_tex.Sample(lin, v_in.uv);
+		c.rgb *= 1.0 - il_bright;
+		c *= 1.0 - il_alpha;
+	}
+	return c;
+}
+
+/* ---------------------------------------------------------------- */
+/* Posterize (aux_tex: palette strip from another source)            */
+
+float po_q(float x, float L, float d)
+{
+	float y = x * L + d;
+	float f = frac(y);
+	float s = max(po_smooth, 0.0001) * 0.5;
+	return (floor(y) + smoothstep(0.5 - s, 0.5 + s, f)) / L;
+}
+
+float4 PSPosterize(VertData v_in) : TARGET
+{
+	float4 c = unpre(tex(v_in.uv));
+	float L = max(po_levels, 2.0) - 1.0;
+	float d = (bayer4(v_in.uv * dim) - 0.5) * po_dither;
+	float3 rgb = c.rgb;
+	float l = luma(rgb);
+
+	if (po_mode < 0.5) {
+		rgb = float3(po_q(rgb.r, L, d), po_q(rgb.g, L, d), po_q(rgb.b, L, d));
+	} else if (po_mode < 1.5) {
+		float lq = po_q(l, L, d);
+		rgb = rgb * (lq / max(l, 0.0001));
+		/* keep the hue when it would clip */
+		float m = max(rgb.r, max(rgb.g, rgb.b));
+		if (m > 1.0)
+			rgb /= m;
+	} else if (po_mode < 2.5) {
+		rgb = lerp(po_c1.rgb, po_c2.rgb, saturate(po_q(l, L, d)));
+	} else {
+		float t = saturate(po_q(l, L, d));
+		rgb = unpre(aux_tex.Sample(lin, float2(t * 0.996 + 0.002, 0.5))).rgb;
+	}
+	return pre(rgb, c.a);
+}
+
+/* ---------------------------------------------------------------- */
+/* Dither                                                           */
+
+float di_threshold(float2 cell)
+{
+	if (di_pattern < 0.5)
+		return bayer2(cell);
+	if (di_pattern < 1.5)
+		return bayer4(cell);
+	if (di_pattern < 2.5)
+		return bayer8(cell);
+	if (di_pattern < 3.5) {
+		/* clustered dot halftone (45 degree screen, 6 px cells) */
+		float2 r = float2(cell.x + cell.y, cell.x - cell.y) * 0.7071 / 4.243;
+		float2 f = frac(r) - 0.5;
+		return saturate(1.0 - length(f) * 1.414) * 0.98 + bayer2(cell) * 0.02;
+	}
+	if (di_pattern < 4.5)
+		return ign(cell);
+	return hash13(float3(cell, floor(time * 20.0)));
+}
+
+float4 PSDither(VertData v_in) : TARGET
+{
+	float2 p = v_in.uv * dim;
+	float sz = max(di_size, 1.0);
+	float2 cell = floor(p / sz);
+	float2 suv = di_snap > 0.5 ? (cell + 0.5) * sz / dim : v_in.uv;
+	float4 c = unpre(tex(suv));
+
+	float3 rgb = saturate((c.rgb - 0.5) * di_contrast + 0.5);
+	rgb = pow(max(rgb, 0.0), 1.0 / max(di_gamma, 0.05));
+	float t = di_threshold(cell);
+
+	if (di_pal_count < 0.5) {
+		float L = max(di_levels, 2.0) - 1.0;
+		if (di_mono > 0.5) {
+			float v = floor(luma(rgb) * L + t) / L;
+			rgb = float3(v, v, v);
+		} else {
+			rgb = floor(rgb * L + t) / L;
+		}
+		return pre(rgb, c.a);
+	}
+
+	/* palette: offset by the threshold, then nearest colour (perceptual weights) */
+	float spread = di_strength / pow(max(di_pal_count, 2.0), 0.3333);
+	float3 q = rgb + (t - 0.5) * spread;
+	if (di_mono > 0.5) {
+		float l = luma(q);
+		q = float3(l, l, l);
+	}
+	float best = 1e9;
+	float3 bc = float3(0.0, 0.0, 0.0);
+	for (int i = 0; i < 16; i++) {
+		if (float(i) < di_pal_count) {
+			float3 pc = pal_tex.SampleLevel(pnt, float2((float(i) + 0.5) / 16.0, 0.5), 0.0).rgb;
+			float3 dd = q - pc;
+			float rm = (q.r + pc.r) * 0.5;
+			float dist = dd.r * dd.r * (2.0 + rm) + dd.g * dd.g * 4.0 + dd.b * dd.b * (3.0 - rm);
+			if (dist < best) {
+				best = dist;
+				bc = pc;
+			}
+		}
+	}
+	return pre(bc, c.a);
+}
+
+/* ---------------------------------------------------------------- */
+/* CRT (aux_tex: bloom)                                             */
+
+float3 crt_mask_rgb(float2 pos)
+{
+	float2 p = floor(pos / max(crt_mask_size, 1.0));
+	float dark = 1.0 - crt_mask_str;
+	float3 m = float3(dark, dark, dark);
+	float t = crt_mask;
+	if (t < 0.5)
+		return float3(1.0, 1.0, 1.0);
+	if (t < 1.5) { /* aperture grille RGB */
+		float i = fmod(p.x, 3.0);
+		m = i < 1.0 ? float3(1.0, dark, dark) : (i < 2.0 ? float3(dark, 1.0, dark) : float3(dark, dark, 1.0));
+	} else if (t < 2.5) { /* aperture grille BGR */
+		float i = fmod(p.x, 3.0);
+		m = i < 1.0 ? float3(dark, dark, 1.0) : (i < 2.0 ? float3(dark, 1.0, dark) : float3(1.0, dark, dark));
+	} else if (t < 3.5) { /* aperture grille magenta / green (2 px, good at 1080p) */
+		m = fmod(p.x, 2.0) < 1.0 ? float3(1.0, dark, 1.0) : float3(dark, 1.0, dark);
+	} else if (t < 4.5) { /* aperture grille RGBX (4 px, black gap) */
+		float i = fmod(p.x, 4.0);
+		m = i < 1.0 ? float3(1.0, dark, dark) :
+			(i < 2.0 ? float3(dark, 1.0, dark) : (i < 3.0 ? float3(dark, dark, 1.0) : float3(dark, dark, dark)));
+	} else if (t < 5.5) { /* slot mask RGB, staggered slots */
+		float tri = floor(p.x / 3.0);
+		float i = fmod(p.x, 3.0);
+		m = i < 1.0 ? float3(1.0, dark, dark) : (i < 2.0 ? float3(dark, 1.0, dark) : float3(dark, dark, 1.0));
+		if (fmod(p.y + fmod(tri, 2.0) * 2.0, 4.0) < 1.0)
+			m = float3(dark, dark, dark);
+	} else if (t < 6.5) { /* slot mask magenta / green */
+		float tri = floor(p.x / 2.0);
+		m = fmod(p.x, 2.0) < 1.0 ? float3(1.0, dark, 1.0) : float3(dark, 1.0, dark);
+		if (fmod(p.y + fmod(tri, 2.0) * 2.0, 4.0) < 1.0)
+			m = float3(dark, dark, dark);
+	} else if (t < 7.5) { /* shadow mask: delta triads */
+		float i = fmod(p.x + fmod(p.y, 2.0) * 1.5, 3.0);
+		m = i < 1.0 ? float3(1.0, dark, dark) : (i < 2.0 ? float3(dark, 1.0, dark) : float3(dark, dark, 1.0));
+	} else if (t < 8.5) { /* dot grid: RGB dots with dark rows */
+		float i = fmod(p.x, 3.0);
+		m = i < 1.0 ? float3(1.0, dark, dark) : (i < 2.0 ? float3(dark, 1.0, dark) : float3(dark, dark, 1.0));
+		if (fmod(p.y, 3.0) >= 2.0)
+			m *= dark;
+	} else if (t < 9.5) { /* diagonal (Lottes style) shadow mask */
+		float i = fmod(p.x + p.y * 3.0, 6.0) / 2.0;
+		m = i < 1.0 ? float3(1.0, dark, dark) : (i < 2.0 ? float3(dark, 1.0, dark) : float3(dark, dark, 1.0));
+	} else if (t < 10.5) { /* LCD grid: RGB stripes with pixel gaps */
+		float i = fmod(p.x, 3.0);
+		m = i < 1.0 ? float3(1.0, dark, dark) : (i < 2.0 ? float3(dark, 1.0, dark) : float3(dark, dark, 1.0));
+		if (fmod(p.y, 3.0) >= 2.0)
+			m *= lerp(1.0, 0.6, crt_mask_str);
+	} else { /* monochrome phosphor lines */
+		m = fmod(p.y, 2.0) < 1.0 ? float3(1.0, 1.0, 1.0) : float3(dark, dark, dark);
+	}
+	return m;
+}
+
+float crt_beam(float d, float l)
+{
+	float s = lerp(0.2, 0.42, l);
+	return exp(-d * d / (2.0 * s * s));
+}
+
+float4 PSCRT(VertData v_in) : TARGET
+{
+	/* barrel geometry */
+	float2 c = v_in.uv * 2.0 - 1.0;
+	float2 cc = c * c;
+	c.x *= 1.0 + crt_curve * 0.25 * cc.y;
+	c.y *= 1.0 + crt_curve * 0.35 * cc.x;
+	float2 uv = c * 0.5 + 0.5;
+
+	/* rounded corners, anti-aliased over a pixel */
+	float2 px = abs(uv - 0.5) * dim;
+	float2 half_sz = dim * 0.5;
+	float r = crt_corner * min(dim.x, dim.y);
+	float2 q = px - (half_sz - r);
+	float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+	float inside = saturate(0.5 - sd);
+	if (inside <= 0.0)
+		return float4(0.0, 0.0, 0.0, crt_border);
+
+	float4 src;
+	float3 rgb;
+	if (crt_lines > 0.5) {
+		/* electron beam: each ln is a gaussian whose width grows with brightness */
+		float y = uv.y * crt_lines;
+		float row = floor(y);
+		float fy = y - row - 0.5;
+		float nrow = row + (fy >= 0.0 ? 1.0 : -1.0);
+		float4 s0 = tex(float2(uv.x, (row + 0.5) / crt_lines));
+		float4 s1 = tex(float2(uv.x, (nrow + 0.5) / crt_lines));
+		float3 c0 = unpre(s0).rgb;
+		float3 c1 = unpre(s1).rgb;
+		float3 beam = c0 * crt_beam(abs(fy), luma(c0)) + c1 * crt_beam(1.0 - abs(fy), luma(c1));
+		src = tex(uv);
+		float3 flat = unpre(src).rgb;
+		rgb = lerp(flat, beam * 1.25, crt_scan);
+	} else {
+		src = tex(uv);
+		rgb = unpre(src).rgb;
+	}
+
+	rgb = saturate((rgb - crt_black) / max(crt_white - crt_black, 0.01));
+
+	/* phosphor mask in output pixels, then brightness compensation */
+	rgb *= crt_mask_rgb(v_in.uv * dim);
+	rgb *= 1.0 + crt_boost;
+
+	/* halation / phosphor bloom */
+	rgb += unpre(aux_tex.Sample(lin, uv)).rgb * crt_bloom;
+
+	/* vignette */
+	float vig = uv.x * uv.y * (1.0 - uv.x) * (1.0 - uv.y) * 16.0;
+	rgb *= lerp(1.0, pow(saturate(vig), 0.35), crt_vig);
+
+	float a = lerp(src.a, 1.0, crt_border) * inside;
+	return float4(saturate(rgb) * a, a);
+}
+
+/* ---------------------------------------------------------------- */
+/* NTSC composite: encode to a 1D signal per ln, decode with FIRs */
+
+float nt_ph(float x, float ln, float freq)
+{
+	return 6.2831853 * freq * x + 3.14159265 * (ln + nt_frame);
+}
+
+float4 PSNtscEncode(VertData v_in) : TARGET
+{
+	float4 c = unpre(tex(v_in.uv));
+	float3 yiq = rgb2yiq(c.rgb);
+	float x = floor(v_in.uv.x * nt_sw);
+	float ln = floor(v_in.uv.y * dim.y);
+	float ph = nt_ph(x, ln, nt_freq);
+	float s = yiq.x + yiq.y * cos(ph) + yiq.z * sin(ph);
+	/* RF noise: per sample, plus slow per-ln hum */
+	float n = hash13(float3(x, ln, floor(time * 60.0))) - 0.5;
+	float hum = vnoise(ln * 0.05 + time * 7.0) - 0.5;
+	s += (n * 0.5 + hum * 0.15) * nt_noise;
+	return float4(s, c.a, 0.0, 1.0);
+}
+
+float nt_sig(float x, float y)
+{
+	return aux_tex.SampleLevel(pnt, float2((x + 0.5) / nt_sw, y), 0.0).r;
+}
+
+/* luma: average over one subcarrier period (4 samples) cancels the chroma */
+float nt_luma(float x, float y)
+{
+	return (nt_sig(x - 2.0, y) + nt_sig(x - 1.0, y) * 2.0 + nt_sig(x, y) * 2.0 + nt_sig(x + 1.0, y) * 2.0 +
+		nt_sig(x + 2.0, y)) / 8.0;
+}
+
+float4 PSNtscDecode(VertData v_in) : TARGET
+{
+	float y = v_in.uv.y;
+	float x = floor(v_in.uv.x * nt_sw);
+	float ln = floor(y * dim.y);
+
+	float Y = nt_luma(x, y);
+	if (nt_ring > 0.0) {
+		float d = nt_ring_dist;
+		Y += nt_ring * (Y - 0.5 * (nt_luma(x - d, y) + nt_luma(x + d, y)));
+	}
+	if (nt_ghost > 0.0)
+		Y = (Y + nt_ghost * nt_luma(x - nt_ghost_dist, y)) / (1.0 + nt_ghost * 0.6);
+
+	/* chroma: demodulate with a mistuned local oscillator over a window (bleed) */
+	float freq = nt_freq * (1.0 + nt_tune * 0.02);
+	float2 iq = float2(0.0, 0.0);
+	float wsum = 0.0;
+	for (int k = -16; k <= 16; k++) {
+		float fk = float(k);
+		if (abs(fk) <= nt_bleed) {
+			float xs = x + fk + nt_cdelay;
+			float w = 1.0 - abs(fk) / (nt_bleed + 1.0);
+			float s = nt_sig(xs, y) - Y;
+			float ph = nt_ph(xs, ln, freq) + nt_phase;
+			iq += s * float2(cos(ph), sin(ph)) * w;
+			wsum += w;
+		}
+	}
+	iq = iq * 2.0 / max(wsum, 0.0001);
+
+	float ca = cos(nt_tint), sa = sin(nt_tint);
+	iq = float2(iq.x * ca - iq.y * sa, iq.x * sa + iq.y * ca) * nt_sat;
+	float3 rgb = yiq2rgb(float3(Y * nt_bright, iq));
+	float a = aux_tex.Sample(lin, v_in.uv).g;
+	return pre(rgb, saturate(a));
+}
+
+/* ---------------------------------------------------------------- */
+/* Cathode boot                                                     */
+
+float ease_io(float t)
+{
+	t = saturate(t);
+	return t * t * (3.0 - 2.0 * t);
+}
+
+float4 PSBoot(VertData v_in) : TARGET
+{
+	float p = saturate(cb_p);
+	float sy = 1.0, sx = 1.0, bright = 1.0, fade = 1.0, wash = 0.0;
+	float miny = max(cb_th, 1.0) / dim.y;
+	float minx = max(cb_tv, 1.0) / dim.x;
+	if (p < cb_vend) {
+		float t = ease_io(p / max(cb_vend, 0.001));
+		sy = lerp(1.0, miny, t);
+		bright = 1.0 + 2.5 * t;
+		wash = t * 0.6;
+	} else if (p < cb_hend) {
+		float t = ease_io((p - cb_vend) / max(cb_hend - cb_vend, 0.001));
+		sy = miny;
+		sx = lerp(1.0, minx, t);
+		bright = 3.5 + 2.0 * t;
+		wash = 0.6 + 0.4 * t;
+	} else {
+		float t = saturate((p - cb_hend) / max(1.0 - cb_hend, 0.001));
+		sy = miny;
+		sx = minx;
+		bright = 5.5;
+		wash = 1.0;
+		fade = 1.0 - t * t;
+	}
+
+	float2 rel = v_in.uv - 0.5;
+	float2 hs = float2(sx, sy) * 0.5;
+	float4 bg = cb_bg;
+	float3 col = bg.rgb * bg.a;
+	float a = bg.a;
+
+	if (p <= 0.0)
+		return tex(v_in.uv);
+
+	if (abs(rel.x) <= hs.x && abs(rel.y) <= hs.y) {
+		float2 suv = 0.5 + rel / float2(sx, sy);
+		float4 s = unpre(tex(suv));
+		float3 img = lerp(s.rgb * bright, cb_glow_col.rgb * bright * 0.5 + 0.5, wash);
+		float ia = lerp(s.a, 1.0, wash) * fade;
+		col = col * (1.0 - ia) + saturate(img) * ia;
+		a = a + ia * (1.0 - a);
+	}
+
+	/* glow around the collapsing picture */
+	float2 dpx = max(abs(rel) - hs, 0.0) * dim;
+	float d = length(dpx);
+	float g = cb_glow > 0.0 ? exp(-d / cb_glow) * fade * saturate(wash + 0.15) : 0.0;
+	if (d > 0.0) {
+		float ga = g * cb_glow_col.a;
+		col = col * (1.0 - ga) + cb_glow_col.rgb * ga;
+		a = a + ga * (1.0 - a);
+	}
+	return float4(min(col, a), a);
+}
+
+/* ---------------------------------------------------------------- */
+/* Matrix rain (glyph_tex: SDF atlas)                                */
+
+float4 PSMatrix(VertData v_in) : TARGET
+{
+	float2 p = v_in.uv * dim;
+	float2 csz = float2(mx_cell * 0.72, mx_cell);
+	float2 ci = floor(p / csz);
+	float2 cf = frac(p / csz);
+	float rows = dim.y / csz.y;
+
+	/* two drops per column, own speed and phase */
+	float trail = max(mx_trail, 1.0);
+	float rain = 0.0, head = 0.0;
+	for (int d = 0; d < 2; d++) {
+		float fd = float(d);
+		float on = hash12(float2(ci.x, fd * 13.0 + 1.0));
+		if (on < mx_density) {
+			float h1 = hash12(float2(ci.x, fd * 17.0 + 3.0));
+			float h2 = hash12(float2(ci.x, fd * 31.0 + 7.0));
+			float span = rows + trail + 4.0 + h2 * rows * 0.5;
+			float spd = mx_speed * lerp(0.55, 1.45, h1);
+			float hp = frac(time * spd / span + h2) * span;
+			float dist = hp - ci.y;
+			if (dist >= 0.0 && dist < trail) {
+				float tv = 1.0 - dist / trail;
+				rain = max(rain, tv * tv);
+				if (dist < 1.0)
+					head = max(head, 1.0);
+			}
+		}
+	}
+
+	/* glyph: changes now and then, faster near the drop heads */
+	float rate = mx_flicker * lerp(0.2, 1.6, hash12(ci + 5.0)) * (1.0 + head * 3.0);
+	float gsel = hash13(float3(ci, floor(time * rate + hash12(ci) * 10.0)));
+	float gid = mx_set_start + floor(gsel * mx_set_count);
+	float2 g = (cf - 0.5) * float2(1.18, 1.08) + 0.5;
+	if (mx_mirror > 0.5 && gid < 28.0 && hash12(ci + 91.0) < 0.5)
+		g.x = 1.0 - g.x;
+	float sdf = 0.0;
+	if (g.x > 0.0 && g.x < 1.0 && g.y > 0.0 && g.y < 1.0)
+		sdf = glyph_tex.Sample(lin, float2((gid + g.x) / 64.0, g.y)).r;
+	float w = clamp(32.0 / mx_cell * 0.12, 0.02, 0.25);
+	float glyph = smoothstep(0.5 - w, 0.5 + w, sdf);
+	float glow = pow(saturate(sdf * 2.0 - 0.2), 3.0) * mx_glow;
+
+	/* picture brightness drives the rain */
+	float4 s = unpre(tex((ci + 0.5) * csz / dim));
+	float lum = saturate((luma(s.rgb) - mx_black) / max(mx_white - mx_black, 0.01)) * s.a;
+	float inten = max(rain, mx_min) * lum;
+
+	float3 col = mx_src > 0.5 ? s.rgb : mx_color.rgb;
+	float3 hcol = lerp(col, float3(1.0, 1.0, 1.0), 0.75) * mx_head;
+	float3 fc = lerp(col, hcol, head);
+	float ga = saturate((glyph + glow * 0.6) * inten * (1.0 + head * (mx_head - 1.0) * 0.5));
+
+	float3 rgb = mx_bg.rgb * mx_bg.a * (1.0 - ga) + saturate(fc * (1.0 + glow * 0.5)) * ga;
+	float a = mx_bg.a * (1.0 - ga) + ga;
+	return float4(min(rgb, a), a);
+}
+
+/* ---------------------------------------------------------------- */
+/* Retro codec: 4x4 block coder in the spirit of RPZA (aux_tex: previous decoded,
+ * image: current small frame, both at sdim)                       */
+
+float3 rc_quant(float3 c, float d)
+{
+	float L = max(rc_levels, 2.0) - 1.0;
+	return floor(c * L + 0.5 + d) / L;
+}
+
+float4 PSCodec(VertData v_in) : TARGET
+{
+	float2 p = floor(v_in.uv * sdim);
+	float2 b0 = floor(p / 4.0) * 4.0;
+	float3 mn = float3(1.0, 1.0, 1.0), mx = float3(0.0, 0.0, 0.0);
+	float lmn = 2.0, lmx = -1.0;
+	float3 mean = float3(0.0, 0.0, 0.0);
+	float diff = 0.0;
+	for (int j = 0; j < 4; j++) {
+		for (int i = 0; i < 4; i++) {
+			float2 q = (b0 + float2(float(i), float(j)) + 0.5) / sdim;
+			float3 c = image.SampleLevel(pnt, q, 0.0).rgb;
+			float3 pc = aux_tex.SampleLevel(pnt, q, 0.0).rgb;
+			float l = luma(c);
+			if (l < lmn) {
+				lmn = l;
+				mn = c;
+			}
+			if (l > lmx) {
+				lmx = l;
+				mx = c;
+			}
+			mean += c;
+			diff += abs(l - luma(pc));
+		}
+	}
+	mean /= 16.0;
+	diff /= 16.0;
+
+	float2 uv = (p + 0.5) / sdim;
+	float4 cur = image.Sample(pnt, uv);
+	if (rc_key < 0.5 && diff < rc_skip)
+		return aux_tex.Sample(pnt, uv); /* skipped block: last frame's pixels stay */
+
+	float d = (bayer4(p) - 0.5) * rc_dither;
+	float3 rgb;
+	if (length(mx - mn) < rc_solid) {
+		rgb = rc_quant(mean, d * 0.5);
+	} else {
+		float3 axis = mx - mn;
+		float t = saturate(dot(cur.rgb - mn, axis) / max(dot(axis, axis), 0.00001));
+		float idx = floor(t * 3.0 + 0.5 + d) / 3.0;
+		rgb = lerp(rc_quant(mn, 0.0), rc_quant(mx, 0.0), saturate(idx));
+	}
+	return float4(min(saturate(rgb), cur.a), cur.a);
+}
+
+/* ---------------------------------------------------------------- */
+/* VHS                                                              */
+
+float4 PSVHS(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv + vh_jitter / dim;
+	float ypx = v_in.uv.y * dim.y;
+	float ln = floor(ypx);
+	float tf = floor(time * 30.0);
+
+	/* tracking: small per ln wobble */
+	uv.x += (hash12(float2(ln, tf)) - 0.5) * vh_track * 2.0 / dim.x;
+	uv.x += (vnoise(ypx * 0.02 + time * 2.0) - 0.5) * vh_track * 3.0 / dim.x;
+
+	/* tape wrinkle: a band of crumpled, shifted lines */
+	float wr = 0.0;
+	if (vh_wrinkle.x > 0.0) {
+		float dy = (v_in.uv.y - vh_wrinkle.y) / max(vh_wrinkle.z, 0.001);
+		if (abs(dy) < 1.0) {
+			float env = 1.0 - dy * dy;
+			wr = env * vh_wrinkle.x;
+			uv.x += sin(dy * 21.0 + vh_wrinkle.w) * 0.012 * wr + (hash12(float2(ln, tf + 3.0)) - 0.5) * 0.02 * wr;
+		}
+	}
+
+	/* head switching noise at the bottom */
+	float fromb = dim.y - ypx;
+	float hs = 0.0;
+	if (vh_hs1 > 0.0 && fromb < vh_hs1) {
+		float k = 1.0 - fromb / vh_hs1;
+		hs = k * vh_hs1a;
+		uv.x += (k * k * 0.05 + (hash12(float2(ln, tf + 7.0)) - 0.5) * 0.012) * vh_hs1a;
+	}
+	if (vh_hs2 > 0.0) {
+		float d2 = fromb - vh_hs1 - vh_hs2off;
+		if (d2 >= 0.0 && d2 < vh_hs2) {
+			uv.x += (0.015 + (hash12(float2(ln, tf + 11.0)) - 0.5) * 0.01) * vh_hs2a;
+			hs = max(hs, vh_hs2a * 0.5);
+		}
+	}
+
+	/* luma: slightly soft, chroma: low bandwidth smear with delay (VHS colour under) */
+	float2 px = float2(1.0 / dim.x, 0.0);
+	float4 c0 = tex(uv);
+	float3 cc = unpre(c0).rgb;
+	float3 cl = unpre(tex(uv - px * 1.5)).rgb;
+	float3 cr = unpre(tex(uv + px * 1.5)).rgb;
+	float Y = lerp(luma(cc), (luma(cl) + luma(cc) * 2.0 + luma(cr)) * 0.25, vh_soft);
+	/* a touch of edge overshoot like a VHS sharpening circuit */
+	Y += (luma(cc) - (luma(cl) + luma(cr)) * 0.5) * 0.35 * vh_soft;
+
+	float2 iq = float2(0.0, 0.0);
+	for (int k = -3; k <= 3; k++) {
+		float2 o = float2((float(k) * vh_bleed / 3.0 - vh_cshift) / dim.x, 0.0);
+		iq += rgb2yiq(unpre(texl(uv + o)).rgb).yz;
+	}
+	iq = iq / 7.0 * vh_sat;
+	/* chroma noise: slow horizontal streaks */
+	iq += (float2(vnoise(uv.x * 40.0 + ln * 7.0 + time * 50.0), vnoise(uv.x * 37.0 + ln * 3.0 + time * 43.0)) - 0.5) *
+	      vh_noise * 0.12;
+
+	float n = hash13(float3(v_in.uv * dim, tf)) - 0.5;
+	Y += n * vh_noise * 0.18 + wr * (hash12(float2(ln, tf + 5.0)) - 0.5) * 0.4;
+
+	float3 rgb = yiq2rgb(float3(Y, iq));
+
+	/* head switching: noisy band */
+	if (hs > 0.0)
+		rgb = lerp(rgb, float3(1.0, 1.0, 1.0) * hash13(float3(v_in.uv * dim * 0.5, tf)), hs * 0.35);
+
+	/* pop lines: short white dropouts */
+	if (vh_pop > 0.0) {
+		float pl = floor(ypx / 2.0);
+		float r = hash12(float2(pl, tf + 13.0));
+		if (r > 1.0 - vh_pop * 0.015) {
+			float x0 = hash12(float2(pl, tf + 17.0));
+			float len = 0.02 + hash12(float2(pl, tf + 19.0)) * 0.15;
+			float dx = v_in.uv.x - x0;
+			if (dx > 0.0 && dx < len)
+				rgb = lerp(rgb, float3(1.0, 1.0, 1.0), 0.85 * (1.0 - dx / len));
+		}
+	}
+	return pre(rgb, c0.a);
+}
+
+/* ---------------------------------------------------------------- */
+/* Bloom: bright pass, dual filter down / up, combine               */
+
+float3 bl_bright(float3 c)
+{
+	float k = bl_thr * bl_knee + 0.0001;
+	if (bl_mode < 0.5 || bl_mode > 1.5) {
+		float l = dot(c, bl_weights);
+		float soft = clamp(l - bl_thr + k, 0.0, 2.0 * k);
+		soft = soft * soft / (4.0 * k);
+		return c * (max(soft, l - bl_thr) / max(l, 0.0001));
+	}
+	float3 soft = clamp(c - bl_thr + k, 0.0, 2.0 * k);
+	soft = soft * soft / (4.0 * k);
+	return max(soft, c - bl_thr);
+}
+
+float4 PSBloomBright(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float4 c = (tex(uv + float2(-texel.x, -texel.y)) + tex(uv + float2(texel.x, -texel.y)) +
+		    tex(uv + float2(-texel.x, texel.y)) + tex(uv + float2(texel.x, texel.y))) * 0.25;
+	return float4(bl_bright(c.rgb), 1.0);
+}
+
+float4 PSKawaseDown(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float4 s = tex(uv) * 4.0;
+	s += tex(uv - texel);
+	s += tex(uv + texel);
+	s += tex(uv + float2(texel.x, -texel.y));
+	s += tex(uv - float2(texel.x, -texel.y));
+	return s / 8.0;
+}
+
+float4 PSKawaseUp(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float4 s = tex(uv + float2(-texel.x * 2.0, 0.0));
+	s += tex(uv + float2(-texel.x, texel.y)) * 2.0;
+	s += tex(uv + float2(0.0, texel.y * 2.0));
+	s += tex(uv + float2(texel.x, texel.y)) * 2.0;
+	s += tex(uv + float2(texel.x * 2.0, 0.0));
+	s += tex(uv + float2(texel.x, -texel.y)) * 2.0;
+	s += tex(uv + float2(0.0, -texel.y * 2.0));
+	s += tex(uv + float2(-texel.x, -texel.y)) * 2.0;
+	return s / 12.0;
+}
+
+float4 PSBloomCombine(VertData v_in) : TARGET
+{
+	float4 c = tex(v_in.uv);
+	float3 b = aux_tex.Sample(lin, v_in.uv).rgb * bl_intensity * bl_tint.rgb;
+	/* the glow may spill over transparent pixels */
+	float ba = saturate(max(b.r, max(b.g, b.b)));
+	float a = c.a + ba * (1.0 - c.a);
+	return float4(min(c.rgb + b, a), a);
+}
+
+/* ---------------------------------------------------------------- */
+/* Scanlines                                                        */
+
+float4 PSScanlines(VertData v_in) : TARGET
+{
+	float4 c = tex(v_in.uv);
+	float2 p = v_in.uv * dim;
+	float2 dir = float2(-sin(sc_angle), cos(sc_angle));
+	float per = max(sc_period, 1.0);
+	float f = frac((dot(p, dir) + time * sc_speed) / per);
+	float d;
+	if (sc_profile < 0.5) {
+		d = 0.5 - 0.5 * cos(6.2831853 * f);
+	} else if (sc_profile < 1.5) {
+		float w = min(0.5 / per, 0.25);
+		d = smoothstep(0.5 - w, 0.5 + w, f) * (1.0 - smoothstep(1.0 - w, 1.0, f));
+	} else if (sc_profile < 2.5) {
+		d = f;
+	} else if (sc_profile < 3.5) {
+		d = smoothstep(0.0, 1.0, abs(f * 2.0 - 1.0));
+	} else {
+		d = abs(f * 2.0 - 1.0);
+	}
+	float l = c.a > 0.0001 ? luma(c.rgb / c.a) : 0.0;
+	float dark = d * sc_int * (1.0 - sc_keep * l);
+	return float4(c.rgb * (1.0 - dark), c.a);
+}
+
+/* ---------------------------------------------------------------- */
+/* Digital glitch                                                   */
+
+float4 PSDGlitch(VertData v_in) : TARGET
+{
+	float2 p = v_in.uv * dim;
+	float2 shift = float2(0.0, 0.0);
+	float corrupt = 0.0;
+	float ckind = 0.0;
+
+	/* three block layers with their own size and timing */
+	for (int k = 0; k < 3; k++) {
+		float fk = float(k);
+		float interval = lerp(dg_rate.x, dg_rate.y, hash11(fk * 7.13 + 1.0));
+		float st = floor(time / max(interval, 0.01) + hash11(fk * 3.7));
+		float bw = lerp(dg_bw.x, dg_bw.y, hash12(float2(st, fk * 5.0 + 1.0)));
+		float bh = lerp(dg_bh.x, dg_bh.y, hash12(float2(st, fk * 5.0 + 2.0)));
+		float2 off = float2(hash12(float2(st, fk + 9.0)), hash12(float2(st, fk + 19.0))) * float2(bw, bh);
+		float2 cell = floor((p + off) / float2(bw, bh));
+		float r = hash13(float3(cell, st + fk * 101.0));
+		if (r < dg_amount * 0.35) {
+			float rx = hash13(float3(cell, st + 3.0)) - 0.5;
+			float ry = hash13(float3(cell, st + 5.0)) - 0.5;
+			shift += float2(rx * 2.0 * dg_disp, ry * dg_disp * 0.15);
+			if (hash13(float3(cell, st + 7.0)) < dg_corrupt) {
+				corrupt = 1.0;
+				ckind = hash13(float3(cell, st + 11.0));
+			}
+		}
+	}
+
+	/* colour drift bands: red and blue slide apart */
+	float dint = lerp(dg_rate.x, dg_rate.y, 0.5);
+	float dst = floor(time / max(dint, 0.01) + 0.37);
+	float dh = lerp(dg_dh.x, dg_dh.y, hash12(float2(dst, 41.0)));
+	float band = floor((p.y + hash12(float2(dst, 43.0)) * dh) / max(dh, 1.0));
+	float2 drift = float2(0.0, 0.0);
+	if (hash12(float2(band, dst + 47.0)) < dg_amount * 0.5)
+		drift.x = (hash12(float2(band, dst + 53.0)) - 0.5) * 2.0 * dg_drift;
+
+	float2 uv = (p + shift) / dim;
+	float4 c = tex(uv);
+	float4 cr = tex(uv + (drift + (dg_rgb > 0.5 ? shift * 0.08 : 0.0)) / dim);
+	float4 cb = tex(uv - (drift + (dg_rgb > 0.5 ? shift * 0.08 : 0.0)) / dim);
+	float a = max(c.a, max(cr.a, cb.a));
+	float3 rgb = float3(cr.r, c.g, cb.b);
+
+	if (corrupt > 0.5) {
+		float3 u = a > 0.0001 ? rgb / a : rgb;
+		if (ckind < 0.3)
+			u = floor(u * 3.0 + 0.5) / 3.0; /* crushed colours */
+		else if (ckind < 0.55)
+			u = u.brg; /* swapped channels */
+		else if (ckind < 0.75)
+			u = 1.0 - u; /* inverted */
+		else
+			u = unpre(tex(float2(uv.x, floor(uv.y * dim.y / 16.0) * 16.0 / dim.y))).rgb; /* smeared */
+		rgb = saturate(u) * a;
+	}
+	return float4(min(rgb, a), a);
+}
+
+/* ---------------------------------------------------------------- */
+/* Analog glitch                                                    */
+
+float4 PSAGlitch(VertData v_in) : TARGET
+{
+	float y = v_in.uv.y;
+	float n1 = fbm1(y * ag_w1.y + time * ag_w1.x);
+	float g1 = saturate((n1 - ag_w1.z) / max(1.0 - ag_w1.z, 0.001));
+	float n2 = fbm1(y * ag_w2.y - time * ag_w2.x + 37.0);
+	float g2 = saturate((n2 - ag_w2.z) / max(1.0 - ag_w2.z, 0.001));
+	float g = saturate(g1 + g2 * ag_w2.w);
+
+	float ln = floor(y * dim.y);
+	float tf = floor(time * 60.0);
+	float wave = (fbm1(y * dim.y * 0.07 + time * 31.0) - 0.5) * 2.0;
+	float jag = (hash12(float2(ln, tf)) - 0.5) * 2.0 * ag_line;
+	float sh = g * ag_disp * (wave * 0.7 + jag * 0.5);
+
+	float2 uv = v_in.uv + float2(sh / dim.x, 0.0);
+	float dr = ag_drift * g / dim.x;
+	float4 c = tex(uv);
+	float4 cr = tex(uv + float2(dr, 0.0));
+	float4 cb = tex(uv - float2(dr, 0.0));
+	float a = max(c.a, max(cr.a, cb.a));
+	float3 rgb = a > 0.0001 ? float3(cr.r, c.g, cb.b) / a : float3(0.0, 0.0, 0.0);
+
+	/* interference: rolling bars plus snow where the signal breaks up */
+	float bars = 0.5 + 0.5 * sin(y * 90.0 - time * 14.0);
+	float snow = hash13(float3(v_in.uv * dim, tf));
+	float inter = ag_int * g * (snow * 0.7 + bars * 0.3);
+	rgb = lerp(rgb, float3(luma(rgb), luma(rgb), luma(rgb)), ag_desat * g);
+	rgb += (snow - 0.5) * inter;
+	a *= 1.0 - ag_ialpha * inter;
+	return pre(rgb, a);
+}
+
+/* ---------------------------------------------------------------- */
+/* Pixelate                                                         */
+
+float4 PSPixelate(VertData v_in) : TARGET
+{
+	float ps = max(px_size, 1.0);
+	float2 p = v_in.uv * dim;
+	float2 cell = floor(p / ps);
+	float2 center = (cell + 0.5) * ps / dim;
+	float4 c;
+	if (px_avg > 0.5) {
+		float2 o = ps * 0.25 / dim;
+		c = (tex(center + float2(-o.x, -o.y)) + tex(center + float2(o.x, -o.y)) + tex(center + float2(-o.x, o.y)) +
+		     tex(center + float2(o.x, o.y))) * 0.25;
+	} else {
+		c = image.Sample(pnt, center);
+	}
+
+	float2 f = frac(p / ps) - 0.5;
+	float aa = 1.0 / ps;
+	float edge = 0.5 * (1.0 - px_gap);
+	float m;
+	if (px_shape < 0.5)
+		m = (1.0 - smoothstep(edge - aa, edge, abs(f.x))) * (1.0 - smoothstep(edge - aa, edge, abs(f.y)));
+	else if (px_shape < 1.5)
+		m = 1.0 - smoothstep(edge - aa, edge + aa, length(f));
+	else
+		m = 1.0 - smoothstep(edge - aa, edge + aa, abs(f.x) + abs(f.y));
+	if (px_gap <= 0.0 && px_shape < 0.5)
+		m = 1.0;
+	return c * lerp(0.12, 1.0, m);
+}
+
+/* ---------------------------------------------------------------- */
+/* Datamosh                                                         */
+/*  DmMotion: block matching on the small frames (image = current, aux_tex = previous),
+ *            logarithmic search, one pixel per block (mdim)
+ *  DmMosh:   warps the mosh buffer (aux_tex) by the motion (aux2_tex) and adds the
+ *            low frequency residual, refreshes intra blocks                       */
+
+float dm_cost(float2 bo, float2 d)
+{
+	float c = 0.0;
+	float st = dm_bs / 4.0;
+	for (int j = 0; j < 4; j++) {
+		for (int i = 0; i < 4; i++) {
+			float2 q = bo + (float2(float(i), float(j)) + 0.5) * st;
+			float3 a = image.SampleLevel(lin, q / sdim, 0.0).rgb;
+			float3 b = aux_tex.SampleLevel(lin, (q + d) / sdim, 0.0).rgb;
+			float3 e = abs(a - b);
+			c += e.r * 0.3 + e.g * 0.5 + e.b * 0.2;
+		}
+	}
+	return c / 16.0;
+}
+
+float4 PSDmMotion(VertData v_in) : TARGET
+{
+	float2 bo = floor(v_in.uv * mdim) * dm_bs;
+	float c0 = dm_cost(bo, float2(0.0, 0.0));
+	float2 best = float2(0.0, 0.0);
+	float bc = c0;
+	float st = max(dm_range * 0.5, 1.0);
+	for (int it = 0; it < 4; it++) {
+		float2 center = best;
+		for (int n = 0; n < 8; n++) {
+			float ang = float(n) * 0.785398;
+			float2 dir = float2(cos(ang), sin(ang));
+			dir = float2(dir.x > 0.3 ? 1.0 : (dir.x < -0.3 ? -1.0 : 0.0), dir.y > 0.3 ? 1.0 : (dir.y < -0.3 ? -1.0 : 0.0));
+			float2 cand = center + dir * st;
+			float cc = dm_cost(bo, cand);
+			if (cc < bc) {
+				bc = cc;
+				best = cand;
+			}
+		}
+		st = max(floor(st * 0.5), 1.0);
+	}
+	/* prefer no motion on flat or noisy blocks */
+	if (bc > c0 * 0.9 - 0.002)
+		best = float2(0.0, 0.0);
+	return float4(best / sdim, min(bc, c0), c0);
+}
+
+float4 PSDmMosh(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float4 m = dm_smooth > 0.5 ? aux2_tex.Sample(lin, uv) : aux2_tex.Sample(pnt, uv);
+	float2 d = m.xy * dm_amp;
+	float4 o = aux_tex.Sample(lin, uv + d);
+
+	/* low frequency residual: what a P-frame would add on top of the prediction */
+	float4 cs = aux3_tex.Sample(lin, uv);
+	float4 ps = pal_tex.Sample(lin, uv + m.xy);
+	o += (cs - ps) * dm_resid;
+
+	float4 cur = tex(uv);
+	float intra = (dm_intra > 0.0 && m.z > dm_intra) ? 1.0 : 0.0;
+	o = lerp(o, cur, max(intra, dm_leak));
+	o = saturate(o);
+	return float4(min(o.rgb, o.a), o.a);
+}
+
+/* ---------------------------------------------------------------- */
+
+technique Draw { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSDraw(v_in); } }
+technique DrawPoint { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSDrawPoint(v_in); } }
+technique Down { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSDown(v_in); } }
+technique CA { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSCA(v_in); } }
+technique Interlace { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSInterlace(v_in); } }
+technique Posterize { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSPosterize(v_in); } }
+technique Dither { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSDither(v_in); } }
+technique CRT { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSCRT(v_in); } }
+technique NtscEncode { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSNtscEncode(v_in); } }
+technique NtscDecode { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSNtscDecode(v_in); } }
+technique Boot { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSBoot(v_in); } }
+technique Matrix { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSMatrix(v_in); } }
+technique Codec { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSCodec(v_in); } }
+technique VHS { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSVHS(v_in); } }
+technique BloomBright { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSBloomBright(v_in); } }
+technique KawaseDown { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSKawaseDown(v_in); } }
+technique KawaseUp { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSKawaseUp(v_in); } }
+technique BloomCombine { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSBloomCombine(v_in); } }
+technique Scanlines { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSScanlines(v_in); } }
+technique DGlitch { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSDGlitch(v_in); } }
+technique AGlitch { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSAGlitch(v_in); } }
+technique Pixelate { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSPixelate(v_in); } }
+technique DmMotion { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSDmMotion(v_in); } }
+technique DmMosh { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSDmMosh(v_in); } }

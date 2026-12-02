@@ -12,6 +12,7 @@ extern struct obs_source_info myobs_transform3d_filter;
 extern struct obs_source_info myobs_glitch_filter;
 extern struct obs_source_info myobs_vhs_filter;
 extern struct obs_source_info myobs_pixelate_filter;
+extern struct obs_source_info myobs_retro_fx_filter;
 extern struct obs_source_info myobs_bloom_filter;
 extern struct obs_source_info myobs_shake_filter;
 extern struct obs_source_info myobs_shader_filter;
@@ -45,6 +46,7 @@ bool obs_module_load(void)
 	obs_register_source(&myobs_glitch_filter);
 	obs_register_source(&myobs_vhs_filter);
 	obs_register_source(&myobs_pixelate_filter);
+	obs_register_source(&myobs_retro_fx_filter);
 	obs_register_source(&myobs_bloom_filter);
 	obs_register_source(&myobs_shake_filter);
 	obs_register_source(&myobs_shader_filter);

@@ -13,6 +13,7 @@ target_sources(
     vfx-audio.h
     transform3d-filter.c
     retro-filters.c
+    retro-fx-filter.c
     bloom-filter.c
     shake-filter.c
     shader-filter.c
