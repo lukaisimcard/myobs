@@ -82,6 +82,8 @@ struct vfx3d_depth_params {
 
 bool vfx3d_depth_init(struct vfx3d_depth *d);
 void vfx3d_depth_free(struct vfx3d_depth *d);
+/* frees the depth targets' textures (hidden filter); call inside graphics */
+void vfx3d_depth_release(struct vfx3d_depth *d);
 /* Builds the depth map (r = depth 0 far .. 1 near, a = 1) from src (cx x cy). */
 gs_texture_t *vfx3d_depth_build(struct vfx3d_depth *d, gs_texture_t *src, uint32_t cx, uint32_t cy,
 				const struct vfx3d_depth_params *p);

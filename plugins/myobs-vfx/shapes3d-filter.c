@@ -43,7 +43,6 @@ static const struct vfx3d_preset shape_presets[] = {
 struct shapes3d {
 	obs_source_t *context;
 	gs_effect_t *effect;
-	gs_texrender_t *tr_in, *tr_out;
 	struct vfx3d_mesh mesh;
 	struct vfx3d_debug dbg;
 	struct vfx_audio audio;
@@ -140,8 +139,6 @@ static void shapes_destroy(void *data)
 	vfx_audio_free(&f->audio);
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
-	gs_texrender_destroy(f->tr_in);
-	gs_texrender_destroy(f->tr_out);
 	vfx3d_mesh_free(&f->mesh);
 	vfx3d_debug_free(&f->dbg);
 	obs_leave_graphics();
@@ -156,8 +153,6 @@ static void *shapes_create(obs_data_t *settings, obs_source_t *context)
 	vfx3d_debug_init(&f->dbg);
 	obs_enter_graphics();
 	f->effect = vfx_load_effect("shapes3d.effect");
-	f->tr_in = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	f->tr_out = gs_texrender_create(GS_RGBA, GS_Z24_S8);
 	obs_leave_graphics();
 	if (!f->effect) {
 		shapes_destroy(f);
@@ -284,7 +279,8 @@ static void shapes_render(void *data, gs_effect_t *effect)
 	}
 	vfx3d_debug_begin(&f->dbg);
 
-	gs_texture_t *tex = vfx_render_input(f->context, f->tr_in, f->cx, f->cy);
+	gs_texrender_t *tr_in;
+	gs_texture_t *tex = vfx_render_input_scratch(f->context, &tr_in, f->cx, f->cy, 0);
 	if (!tex) {
 		vfx3d_debug_end(&f->dbg, f->context, NULL, f->cx, f->cy);
 		return;
@@ -294,8 +290,8 @@ static void shapes_render(void *data, gs_effect_t *effect)
 	const float ss = f->quality == 2 ? 2.0f : f->quality == 1 ? 1.5f : 1.0f;
 	const uint32_t w = (uint32_t)((float)f->cx * ss), h = (uint32_t)((float)f->cy * ss);
 
-	gs_texrender_reset(f->tr_out);
-	if (gs_texrender_begin(f->tr_out, w, h)) {
+	gs_texrender_t *tr_out = vfx_scratch_get(GS_RGBA, GS_Z24_S8, w, h);
+	if (tr_out && gs_texrender_begin(tr_out, w, h)) {
 		struct vec4 clear;
 		if (f->bg_on)
 			vfx_color_from_int(&clear, f->bg_color);
@@ -326,12 +322,14 @@ static void shapes_render(void *data, gs_effect_t *effect)
 		gs_enable_depth_test(false);
 		gs_set_cull_mode(cull);
 		vfx3d_camera_end();
-		gs_texrender_end(f->tr_out);
+		gs_texrender_end(tr_out);
 	}
+	vfx_scratch_put(tr_in);
 
-	gs_texture_t *out = gs_texrender_get_texture(f->tr_out);
+	gs_texture_t *out = tr_out ? gs_texrender_get_texture(tr_out) : NULL;
 	vfx_draw_texture(out, f->cx, f->cy);
 	vfx3d_debug_end(&f->dbg, f->context, out, w, h);
+	vfx_scratch_put(tr_out);
 }
 
 static bool shape_modified(obs_properties_t *props, obs_property_t *p, obs_data_t *s)

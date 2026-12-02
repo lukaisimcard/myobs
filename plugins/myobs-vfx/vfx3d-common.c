@@ -256,6 +256,12 @@ void vfx3d_depth_free(struct vfx3d_depth *d)
 	memset(d, 0, sizeof(*d));
 }
 
+void vfx3d_depth_release(struct vfx3d_depth *d)
+{
+	vfx_texrender_release(&d->tr_a, GS_ZS_NONE);
+	vfx_texrender_release(&d->tr_b, GS_ZS_NONE);
+}
+
 static bool depth_pass(struct vfx3d_depth *d, gs_texrender_t *tr, const char *tech, gs_texture_t *src,
 		       float sx, float sy, const struct vfx3d_depth_params *p)
 {

@@ -58,7 +58,6 @@ static void add_pivot_list(obs_properties_t *props)
 
 struct scale_sound {
 	obs_source_t *context;
-	gs_texrender_t *tr_in, *tr_out;
 	struct vfx_audio audio;
 
 	float min_scale, max_scale;
@@ -93,10 +92,6 @@ static void *ss_create(obs_data_t *settings, obs_source_t *context)
 	f->scale = 1.0f;
 	vfx_audio_init(&f->audio);
 	vfx_audio_set_owner(&f->audio, context);
-	obs_enter_graphics();
-	f->tr_in = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	f->tr_out = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	obs_leave_graphics();
 	ss_update(f, settings);
 	return f;
 }
@@ -105,10 +100,6 @@ static void ss_destroy(void *data)
 {
 	struct scale_sound *f = data;
 	vfx_audio_free(&f->audio);
-	obs_enter_graphics();
-	gs_texrender_destroy(f->tr_in);
-	gs_texrender_destroy(f->tr_out);
-	obs_leave_graphics();
 	bfree(f);
 }
 
@@ -147,7 +138,8 @@ static void ss_render(void *data, gs_effect_t *effect)
 		obs_source_skip_video_filter(f->context);
 		return;
 	}
-	gs_texture_t *tex = vfx_render_input(f->context, f->tr_in, cx, cy);
+	gs_texrender_t *tr_in, *tr_out = NULL;
+	gs_texture_t *tex = vfx_render_input_scratch(f->context, &tr_in, cx, cy, 0);
 	if (!tex)
 		return;
 
@@ -155,9 +147,12 @@ static void ss_render(void *data, gs_effect_t *effect)
 	pivot_point(f->pivot, (float)cx, (float)cy, &px, &py);
 
 	if (f->clip) {
-		gs_texrender_reset(f->tr_out);
-		if (!gs_texrender_begin(f->tr_out, cx, cy))
+		tr_out = vfx_scratch_get(GS_RGBA, GS_ZS_NONE, cx, cy);
+		if (!tr_out || !gs_texrender_begin(tr_out, cx, cy)) {
+			vfx_scratch_put(tr_out);
+			vfx_scratch_put(tr_in);
 			return;
+		}
 		struct vec4 clear;
 		vec4_zero(&clear);
 		gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
@@ -170,9 +165,11 @@ static void ss_render(void *data, gs_effect_t *effect)
 	vfx_draw_texture(tex, cx, cy);
 	gs_matrix_pop();
 	if (f->clip) {
-		gs_texrender_end(f->tr_out);
-		vfx_draw_texture(gs_texrender_get_texture(f->tr_out), cx, cy);
+		gs_texrender_end(tr_out);
+		vfx_draw_texture(gs_texrender_get_texture(tr_out), cx, cy);
 	}
+	vfx_scratch_put(tr_out);
+	vfx_scratch_put(tr_in);
 }
 
 static obs_properties_t *ss_properties(void *data)
@@ -230,7 +227,6 @@ enum mz_area { MZA_AUTO, MZA_MONITOR, MZA_CUSTOM };
 
 struct mouse_zoom {
 	obs_source_t *context;
-	gs_texrender_t *tr_in, *tr_out;
 	obs_hotkey_id hk_toggle, hk_hold;
 
 	/* settings */
@@ -306,10 +302,6 @@ static void *mz_create(obs_data_t *settings, obs_source_t *context)
 	struct mouse_zoom *f = bzalloc(sizeof(*f));
 	f->context = context;
 	f->z = 1.0f;
-	obs_enter_graphics();
-	f->tr_in = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	f->tr_out = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	obs_leave_graphics();
 	f->hk_toggle = obs_hotkey_register_source(context, "myobs_vfx.mouse_zoom_toggle",
 						  obs_module_text("MouseZoom.HotkeyToggle"), hk_toggle, f);
 	f->hk_hold = obs_hotkey_register_source(context, "myobs_vfx.mouse_zoom_hold",
@@ -323,10 +315,6 @@ static void mz_destroy(void *data)
 	struct mouse_zoom *f = data;
 	obs_hotkey_unregister(f->hk_toggle);
 	obs_hotkey_unregister(f->hk_hold);
-	obs_enter_graphics();
-	gs_texrender_destroy(f->tr_in);
-	gs_texrender_destroy(f->tr_out);
-	obs_leave_graphics();
 	bfree(f);
 }
 
@@ -603,13 +591,17 @@ static void mz_render(void *data, gs_effect_t *effect)
 		obs_source_skip_video_filter(f->context);
 		return;
 	}
-	gs_texture_t *tex = vfx_render_input(f->context, f->tr_in, cx, cy);
+	gs_texrender_t *tr_in;
+	gs_texture_t *tex = vfx_render_input_scratch(f->context, &tr_in, cx, cy, 0);
 	if (!tex)
 		return;
 
-	gs_texrender_reset(f->tr_out);
-	if (!gs_texrender_begin(f->tr_out, cx, cy))
+	gs_texrender_t *tr_out = vfx_scratch_get(GS_RGBA, GS_ZS_NONE, cx, cy);
+	if (!tr_out || !gs_texrender_begin(tr_out, cx, cy)) {
+		vfx_scratch_put(tr_out);
+		vfx_scratch_put(tr_in);
 		return;
+	}
 	struct vec4 clear;
 	vec4_zero(&clear);
 	gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
@@ -620,9 +612,11 @@ static void mz_render(void *data, gs_effect_t *effect)
 	gs_matrix_translate3f(-(f->cxp - vw * 0.5f), -(f->cyp - vh * 0.5f), 0.0f);
 	vfx_draw_texture(tex, cx, cy);
 	gs_matrix_pop();
-	gs_texrender_end(f->tr_out);
+	gs_texrender_end(tr_out);
+	vfx_scratch_put(tr_in);
 
-	vfx_draw_texture(gs_texrender_get_texture(f->tr_out), cx, cy);
+	vfx_draw_texture(gs_texrender_get_texture(tr_out), cx, cy);
+	vfx_scratch_put(tr_out);
 }
 
 static bool mz_btn_toggle(obs_properties_t *props, obs_property_t *p, void *data)

@@ -63,7 +63,6 @@ struct fold_gfx {
 
 struct fold3d {
 	obs_source_t *context;
-	gs_texrender_t *tr_in, *tr_back;
 	obs_weak_source_t *back_ref;
 	char *back_name;
 	struct fold_gfx gfx;
@@ -559,8 +558,6 @@ static void fold_destroy(void *data)
 	obs_hotkey_unregister(f->hk);
 	vfx_audio_free(&f->audio);
 	obs_enter_graphics();
-	gs_texrender_destroy(f->tr_in);
-	gs_texrender_destroy(f->tr_back);
 	gfx_free(&f->gfx);
 	vfx3d_debug_free(&f->dbg);
 	obs_leave_graphics();
@@ -588,8 +585,6 @@ static void *fold_create(obs_data_t *settings, obs_source_t *context)
 	vfx_audio_init(&f->audio);
 	vfx3d_debug_init(&f->dbg);
 	obs_enter_graphics();
-	f->tr_in = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	f->tr_back = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	const bool ok = gfx_init(&f->gfx);
 	obs_leave_graphics();
 	if (!ok) {
@@ -667,8 +662,9 @@ static void fold_tick(void *data, float seconds)
 }
 
 /* the "another source" back side, scaled to the filter size */
-static gs_texture_t *render_back(struct fold3d *f)
+static gs_texture_t *render_back(struct fold3d *f, gs_texrender_t **tr_back)
 {
+	*tr_back = NULL;
 	if (f->look.back != 1 || !f->back_ref)
 		return NULL;
 	obs_source_t *src = obs_weak_source_get_source(f->back_ref);
@@ -677,9 +673,10 @@ static gs_texture_t *render_back(struct fold3d *f)
 	gs_texture_t *tex = NULL;
 	const uint32_t w = obs_source_get_width(src), h = obs_source_get_height(src);
 	obs_source_t *parent = obs_filter_get_parent(f->context);
-	if (w && h && src != parent) {
-		gs_texrender_reset(f->tr_back);
-		if (gs_texrender_begin(f->tr_back, f->cx, f->cy)) {
+	if (w && h && src != parent && (*tr_back = vfx_scratch_get(GS_RGBA, GS_ZS_NONE, f->cx, f->cy)) != NULL) {
+		gs_texrender_t *tr = *tr_back;
+		gs_texrender_reset(tr);
+		if (gs_texrender_begin(tr, f->cx, f->cy)) {
 			struct vec4 clear;
 			vec4_zero(&clear);
 			gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
@@ -688,8 +685,8 @@ static gs_texture_t *render_back(struct fold3d *f)
 			gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 			obs_source_video_render(src);
 			gs_blend_state_pop();
-			gs_texrender_end(f->tr_back);
-			tex = gs_texrender_get_texture(f->tr_back);
+			gs_texrender_end(tr);
+			tex = gs_texrender_get_texture(tr);
 		}
 	}
 	obs_source_release(src);
@@ -705,13 +702,25 @@ static void fold_render(void *data, gs_effect_t *effect)
 		return;
 	}
 	vfx3d_debug_begin(&f->dbg);
-	gs_texture_t *tex = vfx_render_input(f->context, f->tr_in, f->cx, f->cy);
-	gs_texture_t *back = tex ? render_back(f) : NULL;
+	gs_texrender_t *tr_in = NULL, *tr_back = NULL;
+	gs_texture_t *tex = vfx_render_input_scratch(f->context, &tr_in, f->cx, f->cy, 0);
+	gs_texture_t *back = tex ? render_back(f, &tr_back) : NULL;
 	gs_texture_t *out = tex ? fold_draw(&f->gfx, &f->look, tex, back, false, f->progress, f->t, f->cx, f->cy)
 				: NULL;
 	if (out)
 		vfx_draw_texture(out, f->cx, f->cy);
 	vfx3d_debug_end(&f->dbg, f->context, out, f->cx, f->cy);
+	if (tex)
+		vfx_scratch_put(tr_in);
+	vfx_scratch_put(tr_back);
+}
+
+static void fold_hide(void *data)
+{
+	struct fold3d *f = data;
+	obs_enter_graphics();
+	vfx_texrender_release(&f->gfx.tr_out, GS_Z24_S8);
+	obs_leave_graphics();
 }
 
 static bool preset_modified(obs_properties_t *props, obs_property_t *p, obs_data_t *s)
@@ -785,6 +794,7 @@ struct obs_source_info myobs_fold3d_filter = {
 	.update = fold_update,
 	.video_tick = fold_tick,
 	.video_render = fold_render,
+	.hide = fold_hide,
 	.get_properties = fold_properties,
 	.get_defaults = fold_defaults,
 };

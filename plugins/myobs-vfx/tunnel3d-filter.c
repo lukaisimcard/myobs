@@ -38,7 +38,6 @@ static const struct vfx3d_preset tunnel_presets[] = {
 struct tunnel3d {
 	obs_source_t *context;
 	gs_effect_t *effect;
-	gs_texrender_t *tr_in, *tr_out;
 	struct vfx3d_debug dbg;
 	struct vfx_audio audio;
 	uint32_t cx, cy;
@@ -111,8 +110,6 @@ static void tunnel_destroy(void *data)
 	vfx_audio_free(&f->audio);
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
-	gs_texrender_destroy(f->tr_in);
-	gs_texrender_destroy(f->tr_out);
 	vfx3d_debug_free(&f->dbg);
 	obs_leave_graphics();
 	bfree(f);
@@ -126,8 +123,6 @@ static void *tunnel_create(obs_data_t *settings, obs_source_t *context)
 	vfx3d_debug_init(&f->dbg);
 	obs_enter_graphics();
 	f->effect = vfx_load_effect("tunnel3d.effect");
-	f->tr_in = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	f->tr_out = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	obs_leave_graphics();
 	if (!f->effect) {
 		tunnel_destroy(f);
@@ -168,7 +163,8 @@ static void tunnel_render(void *data, gs_effect_t *effect)
 		return;
 	}
 	vfx3d_debug_begin(&f->dbg);
-	gs_texture_t *tex = vfx_render_input(f->context, f->tr_in, f->cx, f->cy);
+	gs_texrender_t *tr_in;
+	gs_texture_t *tex = vfx_render_input_scratch(f->context, &tr_in, f->cx, f->cy, 0);
 	if (!tex) {
 		vfx3d_debug_end(&f->dbg, f->context, NULL, f->cx, f->cy);
 		return;
@@ -181,8 +177,8 @@ static void tunnel_render(void *data, gs_effect_t *effect)
 	const float roll = f->roll + f->roll_angle + f->kick * f->ar_roll;
 	const float pulse = f->pulse * f->ar_pulse;
 
-	gs_texrender_reset(f->tr_out);
-	if (gs_texrender_begin(f->tr_out, f->cx, f->cy)) {
+	gs_texrender_t *tr_out = vfx_scratch_get(GS_RGBA, GS_ZS_NONE, f->cx, f->cy);
+	if (tr_out && gs_texrender_begin(tr_out, f->cx, f->cy)) {
 		struct vec4 clear;
 		vec4_zero(&clear);
 		gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
@@ -228,11 +224,13 @@ static void tunnel_render(void *data, gs_effect_t *effect)
 		gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 		vfx3d_fullscreen(e, "Draw", f->cx, f->cy);
 		gs_blend_state_pop();
-		gs_texrender_end(f->tr_out);
+		gs_texrender_end(tr_out);
 	}
-	gs_texture_t *out = gs_texrender_get_texture(f->tr_out);
+	vfx_scratch_put(tr_in);
+	gs_texture_t *out = tr_out ? gs_texrender_get_texture(tr_out) : NULL;
 	vfx_draw_texture(out, f->cx, f->cy);
 	vfx3d_debug_end(&f->dbg, f->context, out, f->cx, f->cy);
+	vfx_scratch_put(tr_out);
 }
 
 static bool mode_modified(obs_properties_t *props, obs_property_t *p, obs_data_t *s)

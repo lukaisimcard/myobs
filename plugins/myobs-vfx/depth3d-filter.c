@@ -38,7 +38,6 @@ static const struct vfx3d_preset depth_presets[] = {
 struct depth3d {
 	obs_source_t *context;
 	gs_effect_t *effect;
-	gs_texrender_t *tr_in, *tr_out;
 	struct vfx3d_depth depth;
 	struct vfx3d_depth_params dp;
 	struct vfx3d_mesh grid, pillars, points;
@@ -133,8 +132,6 @@ static void depth_destroy(void *data)
 	vfx_audio_free(&f->audio);
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
-	gs_texrender_destroy(f->tr_in);
-	gs_texrender_destroy(f->tr_out);
 	vfx3d_depth_free(&f->depth);
 	vfx3d_mesh_free(&f->grid);
 	vfx3d_mesh_free(&f->pillars);
@@ -155,8 +152,6 @@ static void *depth_create(obs_data_t *settings, obs_source_t *context)
 	vfx3d_debug_init(&f->dbg);
 	obs_enter_graphics();
 	f->effect = vfx_load_effect("depth3d.effect");
-	f->tr_in = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	f->tr_out = gs_texrender_create(GS_RGBA, GS_Z24_S8);
 	f->tr_samp = gs_texrender_create(GS_R32F, GS_ZS_NONE);
 	bool ok = vfx3d_depth_init(&f->depth);
 	obs_leave_graphics();
@@ -274,6 +269,14 @@ static void build_points(struct vfx3d_mesh *m, uint32_t cols, uint32_t rows)
 static struct vfx3d_mesh *ensure_mesh(struct depth3d *f)
 {
 	const float aspect = (float)f->cy / (float)f->cx;
+	/* only the current mode's mesh is kept */
+	const bool want_pillars = f->mode == DM_PILLARS || f->mode == DM_VOXELS, want_points = f->mode == DM_POINTS;
+	if (!want_pillars && f->pillars.vb)
+		vfx3d_mesh_free(&f->pillars);
+	if (!want_points && f->points.vb)
+		vfx3d_mesh_free(&f->points);
+	if ((want_pillars || want_points) && f->grid.vb)
+		vfx3d_mesh_free(&f->grid);
 	if (f->mode == DM_PILLARS || f->mode == DM_VOXELS) {
 		uint32_t cols = (uint32_t)(f->cells < 8 ? 8 : (f->cells > 160 ? 160 : f->cells));
 		uint32_t rows = (uint32_t)((float)cols * aspect + 0.5f);
@@ -502,9 +505,11 @@ static void depth_render(void *data, gs_effect_t *effect)
 		return;
 	}
 	vfx3d_debug_begin(&f->dbg);
-	gs_texture_t *tex = vfx_render_input(f->context, f->tr_in, f->cx, f->cy);
+	gs_texrender_t *tr_in, *tr_out = NULL;
+	gs_texture_t *tex = vfx_render_input_scratch(f->context, &tr_in, f->cx, f->cy, 0);
 	gs_texture_t *dtex = tex ? vfx3d_depth_build(&f->depth, tex, f->cx, f->cy, &f->dp) : NULL;
 	if (!tex || !dtex) {
+		vfx_scratch_put(tr_in);
 		vfx3d_debug_end(&f->dbg, f->context, NULL, f->cx, f->cy);
 		return;
 	}
@@ -518,8 +523,8 @@ static void depth_render(void *data, gs_effect_t *effect)
 		f->stage_ready[0] = f->stage_ready[1] = false;
 	}
 
-	gs_texrender_reset(f->tr_out);
-	if (gs_texrender_begin(f->tr_out, f->cx, f->cy)) {
+	tr_out = vfx_scratch_get(GS_RGBA, GS_Z24_S8, f->cx, f->cy);
+	if (tr_out && gs_texrender_begin(tr_out, f->cx, f->cy)) {
 		struct vec4 clear;
 		if (f->bg_on)
 			vfx_color_from_int(&clear, f->bg_color);
@@ -551,11 +556,32 @@ static void depth_render(void *data, gs_effect_t *effect)
 			vfx3d_camera_end();
 		}
 		gs_blend_state_pop();
-		gs_texrender_end(f->tr_out);
+		gs_texrender_end(tr_out);
 	}
-	gs_texture_t *out = gs_texrender_get_texture(f->tr_out);
+	vfx_scratch_put(tr_in);
+	gs_texture_t *out = tr_out ? gs_texrender_get_texture(tr_out) : NULL;
 	vfx_draw_texture(out, f->cx, f->cy);
 	vfx3d_debug_end(&f->dbg, f->context, out, f->cx, f->cy);
+	vfx_scratch_put(tr_out);
+}
+
+/* hidden: drop the meshes (the pillar mesh alone is tens of MB with its CPU copy), the read back and the depth
+ * targets; everything is rebuilt on the next render */
+static void depth_hide(void *data)
+{
+	struct depth3d *f = data;
+	obs_enter_graphics();
+	vfx3d_mesh_free(&f->grid);
+	vfx3d_mesh_free(&f->pillars);
+	vfx3d_mesh_free(&f->points);
+	vfx_texrender_release(&f->tr_samp, GS_ZS_NONE);
+	vfx3d_depth_release(&f->depth);
+	for (int i = 0; i < 2; i++) {
+		gs_stagesurface_destroy(f->stage[i]);
+		f->stage[i] = NULL;
+		f->stage_ready[i] = false;
+	}
+	obs_leave_graphics();
 }
 
 /* ---- properties ------------------------------------------------------------------------ */
@@ -741,6 +767,7 @@ struct obs_source_info myobs_depth3d_filter = {
 	.update = depth_update,
 	.video_tick = depth_tick,
 	.video_render = depth_render,
+	.hide = depth_hide,
 	.get_properties = depth_properties,
 	.get_defaults = depth_defaults,
 };

@@ -25,8 +25,8 @@ enum tw_after {
 struct timewarp {
 	obs_source_t *context;
 	gs_effect_t *effect;
-	gs_texrender_t *tr_in;
 	gs_texrender_t *tr_fz[2];
+	bool fz_alloc;
 	int fz; /* index of the current frozen texture */
 	uint32_t fz_cx, fz_cy;
 	obs_hotkey_id hk;
@@ -98,7 +98,6 @@ static void tw_destroy(void *data)
 	obs_hotkey_unregister(f->hk);
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
-	gs_texrender_destroy(f->tr_in);
 	gs_texrender_destroy(f->tr_fz[0]);
 	gs_texrender_destroy(f->tr_fz[1]);
 	obs_leave_graphics();
@@ -112,7 +111,6 @@ static void *tw_create(obs_data_t *settings, obs_source_t *context)
 	f->load_pending = true;
 	obs_enter_graphics();
 	f->effect = vfx_load_effect("timewarp.effect");
-	f->tr_in = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	f->tr_fz[0] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	f->tr_fz[1] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	obs_leave_graphics();
@@ -205,6 +203,15 @@ static void tw_tick(void *data, float seconds)
 		}
 		break;
 	default:
+		/* idle: the frozen frame is not drawn, free its two full-size targets */
+		if (f->fz_alloc && f->state == TW_IDLE) {
+			obs_enter_graphics();
+			vfx_texrender_release(&f->tr_fz[0], GS_ZS_NONE);
+			vfx_texrender_release(&f->tr_fz[1], GS_ZS_NONE);
+			obs_leave_graphics();
+			f->fz_alloc = false;
+			f->fz_cx = f->fz_cy = 0;
+		}
 		break;
 	}
 }
@@ -247,7 +254,8 @@ static void tw_render(void *data, gs_effect_t *effect)
 		obs_source_skip_video_filter(f->context);
 		return;
 	}
-	gs_texture_t *live = vfx_render_input(f->context, f->tr_in, cx, cy);
+	gs_texrender_t *tr_in;
+	gs_texture_t *live = vfx_render_input_scratch(f->context, &tr_in, cx, cy, 0);
 	if (!live)
 		return;
 	gs_effect_t *e = f->effect;
@@ -280,6 +288,7 @@ static void tw_render(void *data, gs_effect_t *effect)
 			gs_blend_state_pop();
 			gs_texrender_end(dst);
 			f->fz ^= 1;
+			f->fz_alloc = true;
 		}
 	}
 
@@ -299,6 +308,7 @@ static void tw_render(void *data, gs_effect_t *effect)
 	while (gs_effect_loop(e, "Draw"))
 		gs_draw_sprite(live, 0, cx, cy);
 	gs_blend_state_pop();
+	vfx_scratch_put(tr_in);
 }
 
 static bool start_clicked(obs_properties_t *props, obs_property_t *p, void *data)

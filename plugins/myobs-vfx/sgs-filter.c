@@ -17,7 +17,6 @@ enum sgs_fill { SF_SOLID, SF_GRADIENT, SF_RAINBOW };
 struct sgs_filter {
 	obs_source_t *context;
 	gs_effect_t *effect;
-	gs_texrender_t *tr_src, *tr_a, *tr_b;
 	struct vfx_audio audio;
 
 	/* settings */
@@ -139,9 +138,6 @@ static void sgs_destroy(void *data)
 	vfx_audio_free(&f->audio);
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
-	gs_texrender_destroy(f->tr_src);
-	gs_texrender_destroy(f->tr_a);
-	gs_texrender_destroy(f->tr_b);
 	obs_leave_graphics();
 	bfree(f);
 }
@@ -153,9 +149,6 @@ static void *sgs_create(obs_data_t *settings, obs_source_t *context)
 	vfx_audio_init(&f->audio);
 	obs_enter_graphics();
 	f->effect = vfx_load_effect("sgs.effect");
-	f->tr_src = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	f->tr_a = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
-	f->tr_b = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
 	obs_leave_graphics();
 	if (!f->effect) {
 		sgs_destroy(f);
@@ -244,7 +237,8 @@ static void sgs_render(void *data, gs_effect_t *effect)
 	}
 	const uint32_t pad = f->pad;
 	const uint32_t W = cx + 2 * pad, H = cy + 2 * pad;
-	gs_texture_t *src = vfx_render_input_padded(f->context, f->tr_src, cx, cy, pad);
+	gs_texrender_t *tr_src;
+	gs_texture_t *src = vfx_render_input_scratch(f->context, &tr_src, cx, cy, pad);
 	if (!src)
 		return;
 	gs_effect_t *e = f->effect;
@@ -276,10 +270,12 @@ static void sgs_render(void *data, gs_effect_t *effect)
 	/* distance field: init + jump flood down to 1 px (+1 extra pass for accuracy) */
 	const float need = fmaxf(f->range_out, f->range_in) + 2.0f;
 	set_v2(e, "size", (float)W, (float)H);
-	gs_texrender_t *cur = f->tr_a, *nxt = f->tr_b;
-	bool ok = true;
+	gs_texrender_t *tr_a = vfx_scratch_get(GS_RGBA16F, GS_ZS_NONE, W, H);
+	gs_texrender_t *tr_b = vfx_scratch_get(GS_RGBA16F, GS_ZS_NONE, W, H);
+	gs_texrender_t *cur = tr_a, *nxt = tr_b;
+	bool ok = tr_a && tr_b;
 	set_tex(e, "image", src);
-	ok = pass(cur, e, "Init", W, H);
+	ok = ok && pass(cur, e, "Init", W, H);
 	if (f->stroke || f->glow || f->iglow || f->shadow) {
 		uint32_t step = 1;
 		const uint32_t maxd = W > H ? W : H;
@@ -300,6 +296,9 @@ static void sgs_render(void *data, gs_effect_t *effect)
 	}
 	if (!ok) {
 		vfx_draw_texture(src, W, H);
+		vfx_scratch_put(tr_a);
+		vfx_scratch_put(tr_b);
+		vfx_scratch_put(tr_src);
 		return;
 	}
 
@@ -337,6 +336,9 @@ static void sgs_render(void *data, gs_effect_t *effect)
 	while (gs_effect_loop(e, "Composite"))
 		gs_draw_sprite(src, 0, W, H);
 	gs_blend_state_pop();
+	vfx_scratch_put(tr_a);
+	vfx_scratch_put(tr_b);
+	vfx_scratch_put(tr_src);
 }
 
 static bool fill_modified(obs_properties_t *props, obs_property_t *p, obs_data_t *s)

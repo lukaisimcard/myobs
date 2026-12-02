@@ -33,6 +33,26 @@ gs_texture_t *vfx_render_input(obs_source_t *filter, gs_texrender_t *tr, uint32_
  * Used for 3D drawing so the quad edges get smoothed by bilinear filtering. */
 gs_texture_t *vfx_render_input_padded(obs_source_t *filter, gs_texrender_t *tr, uint32_t cx, uint32_t cy, uint32_t pad);
 
+/*
+ * Shared scratch render targets (RAM / VRAM): a filter takes a target for the duration of its video_render and
+ * gives it back with vfx_scratch_put before returning. The earlier filters of a chain render completely inside
+ * obs_source_process_filter_begin, before the next filter takes its targets, so a whole chain shares a few
+ * full-size targets instead of every filter holding its own. Targets are matched by format and size (no
+ * re-allocation when sizes are stable) and freed after a few seconds unused. Graphics thread only.
+ * The contents do not survive the render call: filters that keep pixels across frames own their targets.
+ */
+gs_texrender_t *vfx_scratch_get(enum gs_color_format format, enum gs_zstencil_format zs, uint32_t cx, uint32_t cy);
+void vfx_scratch_put(gs_texrender_t *tr);
+void vfx_scratch_free_all(void);
+
+/* vfx_render_input_padded into a scratch target (returned in *tr, NULL on failure; put it back when done) */
+gs_texture_t *vfx_render_input_scratch(obs_source_t *filter, gs_texrender_t **tr, uint32_t cx, uint32_t cy,
+				       uint32_t pad);
+
+/* Frees the texture of a texrender (re-created empty, the next begin allocates again). For hide callbacks,
+ * so hidden filters keep no render targets. Call inside graphics. */
+void vfx_texrender_release(gs_texrender_t **tr, enum gs_zstencil_format zs);
+
 /* 3D placement of a cx x cy quad. Angles in degrees, offsets in pixels.
  * pivot_z moves the quad along its own normal before rotation (cube faces). */
 struct vfx_xform {

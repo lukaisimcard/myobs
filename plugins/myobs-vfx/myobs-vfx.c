@@ -73,3 +73,10 @@ bool obs_module_load(void)
 	obs_register_source(&myobs_stereo3d_filter);
 	return true;
 }
+
+void vfx_scratch_free_all(void);
+
+void obs_module_unload(void)
+{
+	vfx_scratch_free_all();
+}

@@ -1,5 +1,8 @@
 #include "vfx-common.h"
 
+static gs_texture_t *vfx_render_input_begun(obs_source_t *filter, gs_texrender_t *tr, uint32_t cx, uint32_t cy,
+					    uint32_t pad);
+
 gs_effect_t *vfx_load_effect(const char *file)
 {
 	char *path = obs_module_file(file);
@@ -18,13 +21,153 @@ gs_texture_t *vfx_render_input(obs_source_t *filter, gs_texrender_t *tr, uint32_
 	return vfx_render_input_padded(filter, tr, cx, cy, 0);
 }
 
+/* ---- scratch render targets --------------------------------------------------------- */
+
+struct scratch_entry {
+	gs_texrender_t *tr;
+	enum gs_color_format format;
+	enum gs_zstencil_format zs;
+	uint32_t cx, cy;
+	bool in_use;
+	uint64_t frame;   /* video frame time it was taken in */
+	uint64_t used_ns; /* last time it was given back */
+};
+
+#define SCRATCH_MAX 64
+#define SCRATCH_IDLE_NS 3000000000ULL
+
+/* graphics thread only (render + the tick callback below) */
+static struct scratch_entry scratch[SCRATCH_MAX];
+static size_t scratch_num;
+static bool scratch_tick_added;
+
+static void scratch_trim(void *param, float seconds)
+{
+	UNUSED_PARAMETER(param);
+	UNUSED_PARAMETER(seconds);
+	if (!scratch_num)
+		return;
+	const uint64_t now = os_gettime_ns();
+	bool any = false;
+	for (size_t i = 0; i < scratch_num; i++)
+		if (!scratch[i].in_use && now - scratch[i].used_ns > SCRATCH_IDLE_NS)
+			any = true;
+	if (!any)
+		return;
+	obs_enter_graphics();
+	for (size_t i = scratch_num; i > 0; i--) {
+		struct scratch_entry *e = &scratch[i - 1];
+		if (!e->in_use && now - e->used_ns > SCRATCH_IDLE_NS) {
+			gs_texrender_destroy(e->tr);
+			*e = scratch[--scratch_num];
+		}
+	}
+	obs_leave_graphics();
+}
+
+gs_texrender_t *vfx_scratch_get(enum gs_color_format format, enum gs_zstencil_format zs, uint32_t cx, uint32_t cy)
+{
+	const uint64_t frame = obs_get_video_frame_time();
+	if (!scratch_tick_added) {
+		obs_add_tick_callback(scratch_trim, NULL);
+		scratch_tick_added = true;
+	}
+	struct scratch_entry *found = NULL;
+	for (size_t i = 0; i < scratch_num; i++) {
+		struct scratch_entry *e = &scratch[i];
+		/* taken in an earlier frame and never given back: a missed vfx_scratch_put, reclaim it */
+		if (e->in_use && e->frame != frame)
+			e->in_use = false;
+		if (!e->in_use && e->format == format && e->zs == zs && e->cx == cx && e->cy == cy) {
+			found = e;
+			break;
+		}
+	}
+	if (!found) {
+		if (scratch_num == SCRATCH_MAX)
+			return NULL;
+		found = &scratch[scratch_num++];
+		found->tr = gs_texrender_create(format, zs);
+		found->format = format;
+		found->zs = zs;
+		found->cx = cx;
+		found->cy = cy;
+	}
+	found->in_use = true;
+	found->frame = frame;
+	gs_texrender_reset(found->tr);
+	return found->tr;
+}
+
+void vfx_scratch_put(gs_texrender_t *tr)
+{
+	if (!tr)
+		return;
+	for (size_t i = 0; i < scratch_num; i++) {
+		if (scratch[i].tr == tr) {
+			scratch[i].in_use = false;
+			scratch[i].used_ns = os_gettime_ns();
+			return;
+		}
+	}
+}
+
+void vfx_scratch_free_all(void)
+{
+	if (scratch_tick_added) {
+		obs_remove_tick_callback(scratch_trim, NULL);
+		scratch_tick_added = false;
+	}
+	obs_enter_graphics();
+	for (size_t i = 0; i < scratch_num; i++)
+		gs_texrender_destroy(scratch[i].tr);
+	obs_leave_graphics();
+	scratch_num = 0;
+}
+
+gs_texture_t *vfx_render_input_scratch(obs_source_t *filter, gs_texrender_t **tr, uint32_t cx, uint32_t cy,
+				       uint32_t pad)
+{
+	*tr = NULL;
+	if (!cx || !cy)
+		return NULL;
+	/* the earlier filters render inside process_filter_begin, before the target is taken */
+	if (!obs_source_process_filter_begin(filter, GS_RGBA, OBS_NO_DIRECT_RENDERING))
+		return NULL;
+	*tr = vfx_scratch_get(GS_RGBA, GS_ZS_NONE, cx + 2 * pad, cy + 2 * pad);
+	if (!*tr) {
+		obs_source_process_filter_end(filter, obs_get_base_effect(OBS_EFFECT_DEFAULT), 0, 0);
+		return NULL;
+	}
+	gs_texture_t *tex = vfx_render_input_begun(filter, *tr, cx, cy, pad);
+	if (!tex) {
+		vfx_scratch_put(*tr);
+		*tr = NULL;
+	}
+	return tex;
+}
+
+void vfx_texrender_release(gs_texrender_t **tr, enum gs_zstencil_format zs)
+{
+	if (!*tr)
+		return;
+	enum gs_color_format format = gs_texrender_get_format(*tr);
+	gs_texrender_destroy(*tr);
+	*tr = gs_texrender_create(format, zs);
+}
+
 gs_texture_t *vfx_render_input_padded(obs_source_t *filter, gs_texrender_t *tr, uint32_t cx, uint32_t cy, uint32_t pad)
 {
 	if (!cx || !cy)
 		return NULL;
 	if (!obs_source_process_filter_begin(filter, GS_RGBA, OBS_NO_DIRECT_RENDERING))
 		return NULL;
+	return vfx_render_input_begun(filter, tr, cx, cy, pad);
+}
 
+static gs_texture_t *vfx_render_input_begun(obs_source_t *filter, gs_texrender_t *tr, uint32_t cx, uint32_t cy,
+					    uint32_t pad)
+{
 	gs_effect_t *def = obs_get_base_effect(OBS_EFFECT_DEFAULT);
 
 	gs_texrender_reset(tr);

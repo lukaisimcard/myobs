@@ -42,7 +42,6 @@ struct animate_filter {
 	obs_source_t *context;
 	gs_effect_t *effect;
 	gs_eparam_t *p_image, *p_opacity, *p_shade;
-	gs_texrender_t *tr;
 	obs_hotkey_id hk;
 
 	/* settings */
@@ -177,7 +176,6 @@ static void anim_destroy(void *data)
 	obs_hotkey_unregister(f->hk);
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
-	gs_texrender_destroy(f->tr);
 	obs_leave_graphics();
 	bfree(f);
 }
@@ -188,7 +186,6 @@ static void *anim_create(obs_data_t *settings, obs_source_t *context)
 	f->context = context;
 	obs_enter_graphics();
 	f->effect = vfx_load_effect("quad3d.effect");
-	f->tr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	if (f->effect) {
 		f->p_image = gs_effect_get_param_by_name(f->effect, "image");
 		f->p_opacity = gs_effect_get_param_by_name(f->effect, "opacity");
@@ -390,11 +387,14 @@ static void anim_render(void *data, gs_effect_t *effect)
 		return;
 	}
 
-	gs_texture_t *tex = vfx_render_input(f->context, f->tr, f->cx, f->cy);
+	gs_texrender_t *tr;
+	gs_texture_t *tex = vfx_render_input_scratch(f->context, &tr, f->cx, f->cy, 0);
 	if (!tex)
 		return;
-	if (pose.op <= 0.001f || fabsf(pose.sx) < 1e-4f || fabsf(pose.sy) < 1e-4f)
+	if (pose.op <= 0.001f || fabsf(pose.sx) < 1e-4f || fabsf(pose.sy) < 1e-4f) {
+		vfx_scratch_put(tr);
 		return;
+	}
 
 	const float w = (float)f->cx, h = (float)f->cy, pad = (float)f->pad;
 	float py = h * 0.5f;
@@ -421,6 +421,7 @@ static void anim_render(void *data, gs_effect_t *effect)
 	gs_matrix_pop();
 	gs_blend_state_pop();
 	gs_set_cull_mode(cull);
+	vfx_scratch_put(tr);
 }
 
 static uint32_t anim_width(void *data)

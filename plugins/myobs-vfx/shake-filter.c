@@ -17,7 +17,6 @@
 
 struct shake_filter {
 	obs_source_t *context;
-	gs_texrender_t *tr_in, *tr_out;
 	obs_hotkey_id hk_shake, hk_punch, hk_both;
 
 	/* settings */
@@ -130,11 +129,6 @@ static void *shake_create(obs_data_t *settings, obs_source_t *context)
 	vfx_audio_init(&f->audio);
 	vfx_audio_set_owner(&f->audio, context);
 
-	obs_enter_graphics();
-	f->tr_in = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	f->tr_out = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	obs_leave_graphics();
-
 	f->hk_shake = obs_hotkey_register_source(context, "myobs_vfx.shake", obs_module_text("Shake.HotkeyShake"),
 						 hk_shake, f);
 	f->hk_punch = obs_hotkey_register_source(context, "myobs_vfx.zoom_punch",
@@ -153,11 +147,6 @@ static void shake_destroy(void *data)
 	obs_hotkey_unregister(f->hk_punch);
 	obs_hotkey_unregister(f->hk_both);
 	vfx_audio_free(&f->audio);
-
-	obs_enter_graphics();
-	gs_texrender_destroy(f->tr_in);
-	gs_texrender_destroy(f->tr_out);
-	obs_leave_graphics();
 	bfree(f);
 }
 
@@ -393,7 +382,8 @@ static void shake_render(void *data, gs_effect_t *effect)
 		return;
 	}
 
-	gs_texture_t *tex = vfx_render_input(f->context, f->tr_in, cx, cy);
+	gs_texrender_t *tr_in, *tr_out;
+	gs_texture_t *tex = vfx_render_input_scratch(f->context, &tr_in, cx, cy, 0);
 	if (!tex)
 		return;
 
@@ -409,9 +399,12 @@ static void shake_render(void *data, gs_effect_t *effect)
 			scale = need;
 	}
 
-	gs_texrender_reset(f->tr_out);
-	if (!gs_texrender_begin(f->tr_out, cx, cy))
+	tr_out = vfx_scratch_get(GS_RGBA, GS_ZS_NONE, cx, cy);
+	if (!tr_out || !gs_texrender_begin(tr_out, cx, cy)) {
+		vfx_scratch_put(tr_out);
+		vfx_scratch_put(tr_in);
 		return;
+	}
 
 	struct vec4 clear;
 	vec4_zero(&clear);
@@ -426,9 +419,11 @@ static void shake_render(void *data, gs_effect_t *effect)
 	vfx_draw_texture(tex, cx, cy);
 	gs_matrix_pop();
 
-	gs_texrender_end(f->tr_out);
+	gs_texrender_end(tr_out);
+	vfx_scratch_put(tr_in);
 
-	vfx_draw_texture(gs_texrender_get_texture(f->tr_out), cx, cy);
+	vfx_draw_texture(gs_texrender_get_texture(tr_out), cx, cy);
+	vfx_scratch_put(tr_out);
 }
 
 static bool btn_shake(obs_properties_t *props, obs_property_t *p, void *data)

@@ -42,7 +42,6 @@ static const struct vfx3d_preset stereo_presets[] = {
 struct stereo3d {
 	obs_source_t *context;
 	gs_effect_t *effect;
-	gs_texrender_t *tr_in, *tr_out;
 	struct vfx3d_depth depth;
 	struct vfx3d_depth_params dp;
 	struct vfx3d_debug dbg;
@@ -111,8 +110,6 @@ static void stereo_destroy(void *data)
 	vfx_audio_free(&f->audio);
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
-	gs_texrender_destroy(f->tr_in);
-	gs_texrender_destroy(f->tr_out);
 	vfx3d_depth_free(&f->depth);
 	vfx3d_debug_free(&f->dbg);
 	obs_leave_graphics();
@@ -127,8 +124,6 @@ static void *stereo_create(obs_data_t *settings, obs_source_t *context)
 	vfx3d_debug_init(&f->dbg);
 	obs_enter_graphics();
 	f->effect = vfx_load_effect("stereo3d.effect");
-	f->tr_in = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	f->tr_out = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	const bool ok = vfx3d_depth_init(&f->depth);
 	obs_leave_graphics();
 	if (!f->effect || !ok) {
@@ -166,11 +161,13 @@ static void stereo_render(void *data, gs_effect_t *effect)
 		return;
 	}
 	vfx3d_debug_begin(&f->dbg);
-	gs_texture_t *tex = vfx_render_input(f->context, f->tr_in, f->cx, f->cy);
+	gs_texrender_t *tr_in;
+	gs_texture_t *tex = vfx_render_input_scratch(f->context, &tr_in, f->cx, f->cy, 0);
 	gs_texture_t *dtex = NULL;
 	if (tex && f->mode != SM_SPLIT)
 		dtex = vfx3d_depth_build(&f->depth, tex, f->cx, f->cy, &f->dp);
 	if (!tex || (f->mode != SM_SPLIT && !dtex)) {
+		vfx_scratch_put(tr_in);
 		vfx3d_debug_end(&f->dbg, f->context, NULL, f->cx, f->cy);
 		return;
 	}
@@ -211,8 +208,8 @@ static void stereo_render(void *data, gs_effect_t *effect)
 	vfx3d_set_float(e, "height", (float)f->cy);
 	vfx3d_set_float(e, "ghost", f->ghost);
 
-	gs_texrender_reset(f->tr_out);
-	if (gs_texrender_begin(f->tr_out, f->cx, f->cy)) {
+	gs_texrender_t *tr_out = vfx_scratch_get(GS_RGBA, GS_ZS_NONE, f->cx, f->cy);
+	if (tr_out && gs_texrender_begin(tr_out, f->cx, f->cy)) {
 		struct vec4 clear;
 		vec4_zero(&clear);
 		gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
@@ -221,11 +218,21 @@ static void stereo_render(void *data, gs_effect_t *effect)
 		gs_enable_blending(false);
 		vfx3d_fullscreen(e, "Draw", f->cx, f->cy);
 		gs_blend_state_pop();
-		gs_texrender_end(f->tr_out);
+		gs_texrender_end(tr_out);
 	}
-	gs_texture_t *out = gs_texrender_get_texture(f->tr_out);
+	vfx_scratch_put(tr_in);
+	gs_texture_t *out = tr_out ? gs_texrender_get_texture(tr_out) : NULL;
 	vfx_draw_texture(out, f->cx, f->cy);
 	vfx3d_debug_end(&f->dbg, f->context, out, f->cx, f->cy);
+	vfx_scratch_put(tr_out);
+}
+
+static void stereo_hide(void *data)
+{
+	struct stereo3d *f = data;
+	obs_enter_graphics();
+	vfx3d_depth_release(&f->depth);
+	obs_leave_graphics();
 }
 
 static bool mode_modified(obs_properties_t *props, obs_property_t *p, obs_data_t *s)
@@ -357,6 +364,7 @@ struct obs_source_info myobs_stereo3d_filter = {
 	.update = stereo_update,
 	.video_tick = stereo_tick,
 	.video_render = stereo_render,
+	.hide = stereo_hide,
 	.get_properties = stereo_properties,
 	.get_defaults = stereo_defaults,
 };

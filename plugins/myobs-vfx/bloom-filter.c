@@ -12,7 +12,6 @@
 struct bloom_filter {
 	obs_source_t *context;
 	gs_effect_t *effect;
-	gs_texrender_t *tr_src, *tr_a, *tr_b;
 
 	float intensity, threshold, knee, radius;
 	struct vec4 tint;
@@ -57,9 +56,6 @@ static void bloom_destroy(void *data)
 	vfx_audio_free(&f->audio);
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
-	gs_texrender_destroy(f->tr_src);
-	gs_texrender_destroy(f->tr_a);
-	gs_texrender_destroy(f->tr_b);
 	obs_leave_graphics();
 	bfree(f);
 }
@@ -72,9 +68,6 @@ static void *bloom_create(obs_data_t *settings, obs_source_t *context)
 
 	obs_enter_graphics();
 	f->effect = vfx_load_effect("bloom.effect");
-	f->tr_src = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	f->tr_a = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
-	f->tr_b = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
 	obs_leave_graphics();
 
 	if (!f->effect) {
@@ -128,7 +121,8 @@ static void bloom_render(void *data, gs_effect_t *effect)
 		return;
 	}
 
-	gs_texture_t *src = vfx_render_input(f->context, f->tr_src, cx, cy);
+	gs_texrender_t *tr_src;
+	gs_texture_t *src = vfx_render_input_scratch(f->context, &tr_src, cx, cy, 0);
 	if (!src)
 		return;
 
@@ -136,13 +130,15 @@ static void bloom_render(void *data, gs_effect_t *effect)
 	const uint32_t ds = (uint32_t)f->downsample;
 	const uint32_t bw = cx / ds > 0 ? cx / ds : 1;
 	const uint32_t bh = cy / ds > 0 ? cy / ds : 1;
+	gs_texrender_t *tr_a = vfx_scratch_get(GS_RGBA16F, GS_ZS_NONE, bw, bh);
+	gs_texrender_t *tr_b = vfx_scratch_get(GS_RGBA16F, GS_ZS_NONE, bw, bh);
 
 	/* bright pass */
 	param_tex(e, "image", src);
 	param_vec2(e, "src_texel", (float)ds * 0.25f / (float)cx, (float)ds * 0.25f / (float)cy);
 	gs_effect_set_float(gs_effect_get_param_by_name(e, "threshold"), f->threshold);
 	gs_effect_set_float(gs_effect_get_param_by_name(e, "knee"), f->knee);
-	bool ok = run_pass(f->tr_a, e, "Bright", bw, bh);
+	bool ok = tr_a && tr_b && run_pass(tr_a, e, "Bright", bw, bh);
 
 	/* blur: radius is in source pixels. Each iteration of the 9-tap kernel with spread s
 	 * covers about 4*s blurred pixels, iterations add up as sqrt(n). */
@@ -153,24 +149,27 @@ static void bloom_render(void *data, gs_effect_t *effect)
 	const float spread = fmaxf(r_ds / (3.0f * sqrtf((float)iterations)), 0.5f);
 
 	for (int i = 0; ok && i < iterations; i++) {
-		param_tex(e, "image", gs_texrender_get_texture(f->tr_a));
+		param_tex(e, "image", gs_texrender_get_texture(tr_a));
 		param_vec2(e, "texel", spread / (float)bw, 0.0f);
-		ok = run_pass(f->tr_b, e, "Blur", bw, bh);
+		ok = run_pass(tr_b, e, "Blur", bw, bh);
 		if (!ok)
 			break;
-		param_tex(e, "image", gs_texrender_get_texture(f->tr_b));
+		param_tex(e, "image", gs_texrender_get_texture(tr_b));
 		param_vec2(e, "texel", 0.0f, spread / (float)bh);
-		ok = run_pass(f->tr_a, e, "Blur", bw, bh);
+		ok = run_pass(tr_a, e, "Blur", bw, bh);
 	}
 
 	if (!ok) {
 		vfx_draw_texture(src, cx, cy);
+		vfx_scratch_put(tr_a);
+		vfx_scratch_put(tr_b);
+		vfx_scratch_put(tr_src);
 		return;
 	}
 
 	/* combine */
 	param_tex(e, "image", src);
-	param_tex(e, "bloom", gs_texrender_get_texture(f->tr_a));
+	param_tex(e, "bloom", gs_texrender_get_texture(tr_a));
 	gs_effect_set_float(gs_effect_get_param_by_name(e, "intensity"),
 			    f->intensity * (1.0f + 3.0f * f->ar_amount * f->ar_value));
 	gs_effect_set_vec4(gs_effect_get_param_by_name(e, "tint"), &f->tint);
@@ -181,6 +180,9 @@ static void bloom_render(void *data, gs_effect_t *effect)
 	while (gs_effect_loop(e, "Combine"))
 		gs_draw_sprite(src, 0, cx, cy);
 	gs_blend_state_pop();
+	vfx_scratch_put(tr_a);
+	vfx_scratch_put(tr_b);
+	vfx_scratch_put(tr_src);
 }
 
 static void bloom_audio_props(obs_properties_t *g)

@@ -30,8 +30,6 @@
 
 struct transform3d {
 	obs_source_t *context;
-	gs_texrender_t *tr_in;
-	gs_texrender_t *tr_out;
 
 	struct vfx_xform base;
 	float pos_x, pos_y, pos_z; /* fractions */
@@ -88,11 +86,6 @@ static void *t3d_create(obs_data_t *settings, obs_source_t *context)
 	vfx_xform_reset(&f->base);
 	vfx_audio_init(&f->audio);
 
-	obs_enter_graphics();
-	f->tr_in = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	f->tr_out = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-	obs_leave_graphics();
-
 	t3d_update(f, settings);
 	return f;
 }
@@ -101,10 +94,6 @@ static void t3d_destroy(void *data)
 {
 	struct transform3d *f = data;
 	vfx_audio_free(&f->audio);
-	obs_enter_graphics();
-	gs_texrender_destroy(f->tr_in);
-	gs_texrender_destroy(f->tr_out);
-	obs_leave_graphics();
 	bfree(f);
 }
 
@@ -144,7 +133,8 @@ static void t3d_render(void *data, gs_effect_t *effect)
 		return;
 	}
 
-	gs_texture_t *tex = vfx_render_input_padded(f->context, f->tr_in, f->cx, f->cy, PAD);
+	gs_texrender_t *tr_in;
+	gs_texture_t *tex = vfx_render_input_scratch(f->context, &tr_in, f->cx, f->cy, PAD);
 	if (!tex)
 		return;
 
@@ -163,9 +153,12 @@ static void t3d_render(void *data, gs_effect_t *effect)
 		xf.yaw += f->spin_angle;
 	}
 
-	gs_texrender_reset(f->tr_out);
-	if (!gs_texrender_begin(f->tr_out, f->out_cx, f->out_cy))
+	gs_texrender_t *tr_out = vfx_scratch_get(GS_RGBA, GS_ZS_NONE, f->out_cx, f->out_cy);
+	if (!tr_out || !gs_texrender_begin(tr_out, f->out_cx, f->out_cy)) {
+		vfx_scratch_put(tr_out);
+		vfx_scratch_put(tr_in);
 		return;
+	}
 
 	struct vec4 clear;
 	vec4_zero(&clear);
@@ -192,9 +185,11 @@ static void t3d_render(void *data, gs_effect_t *effect)
 	}
 
 	vfx_perspective_end();
-	gs_texrender_end(f->tr_out);
+	gs_texrender_end(tr_out);
+	vfx_scratch_put(tr_in);
 
-	vfx_draw_texture(gs_texrender_get_texture(f->tr_out), f->out_cx, f->out_cy);
+	vfx_draw_texture(gs_texrender_get_texture(tr_out), f->out_cx, f->out_cy);
+	vfx_scratch_put(tr_out);
 }
 
 static bool orbit_modified(obs_properties_t *props, obs_property_t *p, obs_data_t *s)
