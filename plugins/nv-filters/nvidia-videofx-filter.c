@@ -81,7 +81,7 @@ struct myobs_prof {
 	bool pp_used[4];
 	int idx, cur;
 	double gpu_sum, cpu_sum, pp_sum;
-	int n, cpu_n;
+	int n, cpu_n, masks;
 };
 
 struct nvvfx_data {
@@ -151,6 +151,7 @@ struct nvvfx_data {
 	gs_texrender_t *mask_fv;
 	gs_texture_t *final_mask;
 	bool mask_updated;
+	bool mask_valid;
 	volatile bool pp_dirty;
 	float mask_soft, temporal, refine, feather, expand, decon;
 
@@ -174,6 +175,20 @@ struct nvvfx_data {
 	obs_source_t *bg_showing;   /* graphics thread only, inc_showing held */
 	bool rendering_bg;
 	struct myobs_prof *prof;
+
+	/* myobs: inference worker (AIGS). The graphics thread copies the frame
+	 * into the SDK input and copies finished masks out; NvVFX_Run runs on
+	 * the worker. ai_state: 0 idle, 1 submitted, 2 mask ready, 3 failed.
+	 * Only one side touches the SDK/stream at a time (state machine +
+	 * run_mutex, which also guards NvVFX_Load from update/reset/resize). */
+	bool async_ai;
+	bool worker_valid;
+	pthread_t worker;
+	os_event_t *worker_event;
+	pthread_mutex_t run_mutex;
+	volatile long ai_state;
+	volatile bool worker_exit;
+	NvCV_Status ai_err;
 
 	struct {
 		gs_eparam_t *prev, *srcimg, *bgtex, *blur_src, *texel, *proc_texel;
@@ -277,8 +292,10 @@ static void nvvfx_filter_update(void *data, obs_data_t *settings)
 		int mode = id == S_FX_BG_BLUR ? (int)S_MODE_PERF : (int)obs_data_get_int(settings, S_MODE);
 		if (filter->mode != mode) {
 			filter->mode = mode;
+			pthread_mutex_lock(&filter->run_mutex);
 			vfxErr = NvVFX_SetU32(filter->handle, NVVFX_MODE, mode);
 			vfxErr = NvVFX_Load(filter->handle);
+			pthread_mutex_unlock(&filter->run_mutex);
 			if (NVCV_SUCCESS != vfxErr)
 				error("Error loading AI Greenscreen FX %i", vfxErr);
 		}
@@ -297,11 +314,22 @@ static void nvvfx_filter_actual_destroy(void *data)
 	struct nvvfx_data *filter = (struct nvvfx_data *)data;
 	if (!nvvfx_loaded) {
 		pthread_mutex_destroy(&filter->bg_mutex);
+		pthread_mutex_destroy(&filter->run_mutex);
 		bfree(filter);
 		return;
 	}
 
 	os_atomic_set_bool(&filter->processing_stop, true);
+
+	/* myobs: stop the inference worker before the SDK objects go away */
+	if (filter->worker_valid) {
+		os_atomic_set_bool(&filter->worker_exit, true);
+		os_event_signal(filter->worker_event);
+		pthread_join(filter->worker, NULL);
+		filter->worker_valid = false;
+	}
+	os_event_destroy(filter->worker_event);
+	pthread_mutex_destroy(&filter->run_mutex);
 
 	/* myobs resources */
 	obs_enter_graphics();
@@ -457,10 +485,37 @@ static void nvvfx_logger_callback(void *data, const char *msg)
 	blog(LOG_ERROR, "[NVIDIA Video Effect: '%s']", msg);
 }
 
+/* myobs: inference worker. Sleeps on an auto-reset event, runs one
+ * NvVFX_Run per submitted frame (the graphics thread enqueued the input
+ * copy on the same CUDA stream before signalling, so it is ordered), then
+ * publishes the result through ai_state. */
+static void *nvvfx_worker_thread(void *data)
+{
+	struct nvvfx_data *filter = data;
+	os_set_thread_name("myobs-nvvfx-ai");
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+
+	for (;;) {
+		os_event_wait(filter->worker_event);
+		if (os_atomic_load_bool(&filter->worker_exit))
+			break;
+
+		pthread_mutex_lock(&filter->run_mutex);
+		if (os_atomic_load_long(&filter->ai_state) == 1) {
+			NvCV_Status err = NvVFX_Run(filter->handle, 0 /* sync on this thread */);
+			filter->ai_err = err;
+			os_atomic_set_long(&filter->ai_state, err == NVCV_SUCCESS ? 2 : 3);
+		}
+		pthread_mutex_unlock(&filter->run_mutex);
+	}
+	return NULL;
+}
+
 static void *nvvfx_filter_create(obs_data_t *settings, obs_source_t *context, enum nvvfx_fx_id id)
 {
 	struct nvvfx_data *filter = (struct nvvfx_data *)bzalloc(sizeof(*filter));
 	pthread_mutex_init(&filter->bg_mutex, NULL);
+	pthread_mutex_init(&filter->run_mutex, NULL);
 	filter->proc_scale = 1.0f;
 	if (id == S_FX_AIGS && getenv("MYOBS_NV_PROFILE"))
 		filter->prof = bzalloc(sizeof(struct myobs_prof));
@@ -564,6 +619,16 @@ static void *nvvfx_filter_create(obs_data_t *settings, obs_source_t *context, en
 	/* Setup NVIDIA logger */
 	if (get_lib_version() >= MIN_VFX_LOGGER_VERSION)
 		vfxErr = NvVFX_ConfigureLogger(NVCV_LOG_ERROR, NULL, &nvvfx_logger_callback, filter);
+
+	/* myobs: AI off the graphics thread (MYOBS_NV_SYNC=1 forces the old path) */
+	if (id == S_FX_AIGS && !getenv("MYOBS_NV_SYNC") && os_event_init(&filter->worker_event, OS_EVENT_TYPE_AUTO) == 0) {
+		if (pthread_create(&filter->worker, NULL, nvvfx_worker_thread, filter) == 0) {
+			filter->worker_valid = true;
+			filter->async_ai = true;
+		} else {
+			warn("could not start the inference thread, running synchronously");
+		}
+	}
 
 	return filter;
 }
@@ -752,7 +817,7 @@ static bool init_blur_images(struct nvvfx_data *filter)
 	return true;
 }
 
-static void init_images(struct nvvfx_data *filter)
+static void init_images_locked(struct nvvfx_data *filter)
 {
 	NvCV_Status vfxErr;
 	/* NV images run at the inference resolution (equal to the source
@@ -761,6 +826,8 @@ static void init_images(struct nvvfx_data *filter)
 	uint32_t height = filter->proc_height;
 
 	filter->final_mask = NULL;
+	filter->mask_valid = false;
+	filter->mask_updated = false;
 	filter->hist_valid = false;
 	filter->bg_texture = NULL;
 
@@ -820,9 +887,101 @@ fail:
 	return;
 }
 
+/* Re-allocation waits for an in-flight inference and drops its result */
+static void init_images(struct nvvfx_data *filter)
+{
+	pthread_mutex_lock(&filter->run_mutex);
+	init_images_locked(filter);
+	os_atomic_set_long(&filter->ai_state, 0);
+	pthread_mutex_unlock(&filter->run_mutex);
+}
+
 //---------------------------------------------------------------------------//
 // video processing functions //
 enum nvvfx_run_mode { SYNC, ASYNC };
+static bool process_texture(struct nvvfx_data *filter);
+
+/* myobs: graphics thread half 1: D3D source texture -> SDK input (CUDA, async) */
+static bool submit_src(struct nvvfx_data *filter)
+{
+	NvCV_Status vfxErr = NvCVImage_MapResource(filter->src_img, filter->stream);
+	if (vfxErr != NVCV_SUCCESS) {
+		error("Error mapping resource for source texture; error %i : %s", vfxErr,
+		      NvCV_GetErrorStringFromCode(vfxErr));
+		return false;
+	}
+	vfxErr = NvCVImage_Transfer(filter->src_img, filter->BGR_src_img, 1.0f, filter->stream, NULL);
+	NvCV_Status unmapErr = NvCVImage_UnmapResource(filter->src_img, filter->stream);
+	if (vfxErr != NVCV_SUCCESS || unmapErr != NVCV_SUCCESS) {
+		error("Error converting src to BGR img; error %i/%i", vfxErr, unmapErr);
+		return false;
+	}
+	return true;
+}
+
+/* myobs: graphics thread half 2: finished SDK mask -> D3D alpha texture.
+ * Unmap orders the copy before any later D3D work that samples it. */
+static bool consume_mask(struct nvvfx_data *filter)
+{
+	NvCV_Status vfxErr = NvCVImage_MapResource(filter->dst_img, filter->stream);
+	if (vfxErr != NVCV_SUCCESS) {
+		error("Error mapping resource for dst texture; error %i: %s", vfxErr,
+		      NvCV_GetErrorStringFromCode(vfxErr));
+		return false;
+	}
+	vfxErr = NvCVImage_Transfer(filter->A_dst_img, filter->dst_img, 1.0f, filter->stream, NULL);
+	NvCV_Status unmapErr = NvCVImage_UnmapResource(filter->dst_img, filter->stream);
+	if (vfxErr != NVCV_SUCCESS || unmapErr != NVCV_SUCCESS) {
+		error("Error transferring mask to alpha texture; error %i/%i", vfxErr, unmapErr);
+		return false;
+	}
+	return true;
+}
+
+/* myobs: async AI step for one frame. Returns false only on a fatal error.
+ * Consumes a finished mask first (so its copy is queued before the next
+ * inference can overwrite the SDK output), then submits a new frame if the
+ * worker is idle. Never waits for the AI. */
+static bool process_async(struct nvvfx_data *filter, bool want_submit)
+{
+	long st = os_atomic_load_long(&filter->ai_state);
+	if (st == 2) {
+		if (pthread_mutex_trylock(&filter->run_mutex) != 0)
+			return true; /* update() is reloading the model, next frame */
+		if (consume_mask(filter)) {
+			filter->mask_updated = true;
+			if (filter->prof)
+				filter->prof->masks++;
+		}
+		pthread_mutex_unlock(&filter->run_mutex);
+		os_atomic_set_long(&filter->ai_state, 0);
+		st = 0;
+	} else if (st == 3) {
+		NvCV_Status err = filter->ai_err;
+		error("Error running the AIGS FX; error %i: %s", err, NvCV_GetErrorStringFromCode(err));
+		pthread_mutex_lock(&filter->run_mutex);
+		os_atomic_set_long(&filter->ai_state, 0);
+		if (err == NVCV_ERR_CUDA)
+			nvvfx_filter_reset(filter, NULL);
+		pthread_mutex_unlock(&filter->run_mutex);
+		return true;
+	}
+
+	if (st == 0 && want_submit) {
+		/* the worker is idle, so the stream/SDK are ours; trylock only
+		 * fails while update() reloads the model: skip this frame then */
+		if (pthread_mutex_trylock(&filter->run_mutex) != 0)
+			return true;
+		bool ok = submit_src(filter);
+		pthread_mutex_unlock(&filter->run_mutex);
+		if (!ok)
+			return false;
+		os_atomic_set_long(&filter->ai_state, 1);
+		os_event_signal(filter->worker_event);
+	}
+	return true;
+}
+
 static bool process_texture(struct nvvfx_data *filter)
 {
 	enum nvvfx_fx_id id = filter->filter_id;
@@ -1434,6 +1593,13 @@ static void nvvfx_filter_render(void *data, gs_effect_t *effect, bool has_blur)
 	}
 
 	gs_texrender_t *const render = filter->render;
+
+	/* myobs: decide up front whether this frame goes to the AI */
+	const bool frame_ready = !async || filter->got_new_frame;
+	const bool interval_hit = has_blur || filter->processing_counter % filter->processing_interval == 0;
+	const long ai_before = filter->async_ai ? os_atomic_load_long(&filter->ai_state) : 0;
+	const bool want_process = frame_ready && interval_hit && ai_before != 1;
+	const bool need_unorm = !filter->initial_render || want_process;
 	gs_texrender_reset(render);
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
@@ -1453,6 +1619,9 @@ static void nvvfx_filter_render(void *data, gs_effect_t *effect, bool has_blur)
 		gs_texrender_end(render);
 
 		gs_texrender_t *const render_unorm = filter->render_unorm;
+		/* myobs: the inference copy is only needed when a frame will be
+		 * submitted (skipped frames, busy worker) */
+		if (need_unorm) {
 		gs_texrender_reset(render_unorm);
 		if (gs_texrender_begin_with_color_space(render_unorm, filter->proc_width, filter->proc_height,
 							GS_CS_SRGB)) {
@@ -1493,6 +1662,7 @@ static void nvvfx_filter_render(void *data, gs_effect_t *effect, bool has_blur)
 			gs_enable_blending(true);
 			gs_enable_framebuffer_srgb(previous);
 		}
+		}
 	}
 
 	gs_blend_state_pop();
@@ -1531,7 +1701,23 @@ static void nvvfx_filter_render(void *data, gs_effect_t *effect, bool has_blur)
 	/* 3. Process FX (outputs a mask) & draw. */
 	if (filter->initial_render && filter->images_allocated) {
 		bool draw = true;
-		if (!async || filter->got_new_frame) {
+		if (filter->async_ai) {
+			/* myobs: AI runs on the worker; composite the latest mask */
+			if (!process_async(filter, want_process)) {
+				os_atomic_set_bool(&filter->processing_stop, true);
+				draw = false;
+			}
+			const bool submitted = want_process && ai_before != 1 &&
+					       os_atomic_load_long(&filter->ai_state) == 1;
+			if (frame_ready) {
+				if (!interval_hit)
+					filter->processing_counter++;
+				else if (submitted)
+					filter->processing_counter = 1;
+				if (submitted || !interval_hit)
+					filter->got_new_frame = false;
+			}
+		} else if (!async || filter->got_new_frame) {
 			if (!has_blur) {
 				if (filter->processing_counter % filter->processing_interval == 0) {
 					draw = process_texture(filter);
@@ -1550,7 +1736,10 @@ static void nvvfx_filter_render(void *data, gs_effect_t *effect, bool has_blur)
 			filter->prof->pp_used[filter->prof->cur] = true;
 		}
 		if (draw && id == S_FX_AIGS) {
-			if (filter->mask_updated || os_atomic_load_bool(&filter->pp_dirty) || !filter->final_mask) {
+			if (filter->mask_updated)
+				filter->mask_valid = true;
+			if (filter->mask_updated ||
+			    (filter->mask_valid && (os_atomic_load_bool(&filter->pp_dirty) || !filter->final_mask))) {
 				bool fresh = filter->mask_updated;
 				filter->mask_updated = false;
 				os_atomic_set_bool(&filter->pp_dirty, false);
@@ -1563,6 +1752,9 @@ static void nvvfx_filter_render(void *data, gs_effect_t *effect, bool has_blur)
 		if (draw) {
 			draw_greenscreen_blur(filter, has_blur);
 			filter->processed_frame = true;
+		} else if (id == S_FX_AIGS && filter->async_ai && !filter->processing_stop) {
+			/* first mask not ready yet: draw nothing rather than the
+			 * unmasked source */
 		} else if (id == S_FX_AIGS) {
 			obs_source_skip_video_filter(filter->context);
 		}
@@ -1615,9 +1807,10 @@ static void nv_greenscreen_filter_render(void *data, gs_effect_t *effect)
 	pr->used[slot] = true;
 
 	if (pr->cpu_n >= 300) {
-		info("profile %ux%u (AI %ux%u): total %.3f ms/frame GPU, %.3f ms CPU (incl. sync AI); myobs passes + composite %.3f ms GPU",
+		info("profile %ux%u (AI %ux%u): total %.3f ms/frame GPU, %.3f ms CPU (graphics thread); myobs passes + composite %.3f ms GPU; %d new masks, async %d",
 		     filter->width, filter->height, filter->proc_width, filter->proc_height,
-		     pr->n ? pr->gpu_sum / pr->n : 0.0, pr->cpu_sum / pr->cpu_n, pr->n ? pr->pp_sum / pr->n : 0.0);
+		     pr->n ? pr->gpu_sum / pr->n : 0.0, pr->cpu_sum / pr->cpu_n, pr->n ? pr->pp_sum / pr->n : 0.0, pr->masks, (int)filter->async_ai);
+		pr->masks = 0;
 		pr->gpu_sum = pr->cpu_sum = pr->pp_sum = 0.0;
 		pr->n = pr->cpu_n = 0;
 	}
