@@ -20,6 +20,8 @@ extern "C" {
 #include <QComboBox>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -691,9 +693,14 @@ public:
 		aLay->addWidget(audioList);
 		lay->addWidget(aBox);
 
+		auto *listBtnRow = new QHBoxLayout();
 		auto *refreshBtn = new QPushButton(T("Myobs.MultiRecord.Refresh"), body);
 		connect(refreshBtn, &QPushButton::clicked, this, [this]() { RefreshLists(); });
-		lay->addWidget(refreshBtn);
+		auto *addAppBtn = new QPushButton(T("Myobs.MultiRecord.AddAppAudio"), body);
+		connect(addAppBtn, &QPushButton::clicked, this, [this]() { ShowAddAppAudioDialog(); });
+		listBtnRow->addWidget(refreshBtn);
+		listBtnRow->addWidget(addAppBtn, 1);
+		lay->addLayout(listBtnRow);
 
 		/* Options */
 		followMain = new QCheckBox(T("Myobs.MultiRecord.FollowMain"), body);
@@ -954,6 +961,122 @@ public:
 				return true;
 			},
 			&ctx);
+	}
+
+	void ShowAddAppAudioDialog()
+	{
+		obs_properties_t *props = obs_get_source_properties("wasapi_process_output_capture");
+		if (!props)
+			return;
+		obs_property_t *winProp = obs_properties_get(props, "window");
+
+		QDialog dlg(main);
+		dlg.setWindowTitle(T("Myobs.MultiRecord.AddAppAudio.Title"));
+		dlg.resize(440, 380);
+		auto *lay = new QVBoxLayout(&dlg);
+
+		auto *search = new QLineEdit(&dlg);
+		search->setPlaceholderText(T("Myobs.MultiRecord.AddAppAudio.Search"));
+		lay->addWidget(search);
+
+		auto *list = new QListWidget(&dlg);
+		size_t count = winProp ? obs_property_list_item_count(winProp) : 0;
+		for (size_t i = 0; i < count; i++) {
+			const char *label = obs_property_list_item_name(winProp, i);
+			const char *val = obs_property_list_item_string(winProp, i);
+			if (!val || !*val)
+				continue;
+			auto *it = new QListWidgetItem(QString::fromUtf8(label ? label : val), list);
+			it->setData(Qt::UserRole, QString::fromUtf8(val));
+			it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+			it->setCheckState(Qt::Unchecked);
+		}
+		obs_properties_destroy(props);
+
+		if (list->count() == 0) {
+			auto *it = new QListWidgetItem(T("Myobs.MultiRecord.AddAppAudio.None"), list);
+			it->setFlags(Qt::NoItemFlags);
+		}
+		lay->addWidget(list, 1);
+
+		connect(search, &QLineEdit::textChanged, list, [list](const QString &q) {
+			for (int i = 0; i < list->count(); i++) {
+				QListWidgetItem *it = list->item(i);
+				it->setHidden(!q.isEmpty() && !it->text().contains(q, Qt::CaseInsensitive));
+			}
+		});
+
+		auto *alsoCheck = new QCheckBox(T("Myobs.MultiRecord.AddAppAudio.AlsoSelect"), &dlg);
+		alsoCheck->setChecked(true);
+		lay->addWidget(alsoCheck);
+
+		auto *btns = new QDialogButtonBox(&dlg);
+		auto *addBtn = btns->addButton(T("Myobs.MultiRecord.AddAppAudio.Add"), QDialogButtonBox::AcceptRole);
+		btns->addButton(QDialogButtonBox::Cancel);
+		connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+		connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+		Q_UNUSED(addBtn);
+		lay->addWidget(btns);
+
+		if (dlg.exec() != QDialog::Accepted)
+			return;
+
+		OBSSourceAutoRelease sceneSrc = obs_frontend_get_current_scene();
+		obs_scene_t *scene = sceneSrc ? obs_scene_from_source(sceneSrc) : nullptr;
+		if (!scene)
+			return;
+
+		QStringList addedNames;
+		for (int i = 0; i < list->count(); i++) {
+			QListWidgetItem *it = list->item(i);
+			if (it->checkState() != Qt::Checked)
+				continue;
+			QString winVal = it->data(Qt::UserRole).toString();
+			if (winVal.isEmpty())
+				continue;
+
+			/* Derive a clean name like "Spotify" from "[Spotify.exe]: Spotify Free" */
+			QString base = it->text();
+			if (base.startsWith('[')) {
+				int close = base.indexOf(']');
+				if (close > 1) {
+					base = base.mid(1, close - 1);
+					if (base.endsWith(".exe", Qt::CaseInsensitive))
+						base.chop(4);
+				}
+			}
+			base = base.trimmed();
+			if (base.isEmpty())
+				base = "App Audio";
+
+			QString unique = base;
+			for (int n = 2; n < 1000; n++) {
+				OBSSourceAutoRelease existing = obs_get_source_by_name(unique.toUtf8().constData());
+				if (!existing)
+					break;
+				unique = QString("%1 %2").arg(base).arg(n);
+			}
+
+			OBSDataAutoRelease settings = obs_data_create();
+			obs_data_set_string(settings, "window", winVal.toUtf8().constData());
+			OBSSourceAutoRelease src = obs_source_create("wasapi_process_output_capture",
+								     unique.toUtf8().constData(), settings, nullptr);
+			if (src) {
+				obs_scene_add(scene, src);
+				addedNames << unique;
+			}
+		}
+
+		if (!addedNames.isEmpty()) {
+			RefreshLists();
+			if (alsoCheck->isChecked()) {
+				for (int i = 0; i < audioList->count(); i++) {
+					QListWidgetItem *it = audioList->item(i);
+					if (addedNames.contains(it->data(Qt::UserRole).toString()))
+						it->setCheckState(Qt::Checked);
+				}
+			}
+		}
 	}
 
 	void StartAll()
@@ -1232,6 +1355,20 @@ QDockWidget *CreateMultiRecordDock(OBSBasic *main)
 	dock->setWidget(w);
 	dock->setMinimumWidth(250);
 	dock->setVisible(false);
+
+	/* Also place "+ Add App Audio..." in the Audio Mixer dock so users can capture open programs directly */
+	if (Ui::OBSBasic *ui = MyobsBridge::ui(main)) {
+		if (QWidget *mixer = ui->mixerDock ? ui->mixerDock->widget() : nullptr) {
+			if (auto *ml = qobject_cast<QBoxLayout *>(mixer->layout())) {
+				auto *mixBtn = new QPushButton(T("Myobs.MultiRecord.AddAppAudio"), mixer);
+				QObject::connect(mixBtn, &QPushButton::clicked, main, [w]() {
+					if (w)
+						w->ShowAddAppAudioDialog();
+				});
+				ml->addWidget(mixBtn);
+			}
+		}
+	}
 
 	w->hotkeys = obs_hotkey_pair_register_frontend(
 		"myobs_multirec.start", T("Myobs.MultiRecord.Hotkey.Start").toUtf8().constData(),
