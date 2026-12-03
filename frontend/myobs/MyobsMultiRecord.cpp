@@ -36,6 +36,7 @@ extern "C" {
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -123,7 +124,11 @@ struct AudioRec {
 	QString sourceName;
 	QString filePath;
 	QString format; /* "wav", "flac", "m4a" */
+	int wavBits = 16; /* 16, 24, 32 (float) */
+	int aacBitrateKbps = 256;
+	bool syncGaps = true;
 	uint32_t sampleRate = 48000;
+	uint32_t obsChannels = 2;
 	uint32_t channels = 2;
 	uint64_t sessionStartNs = 0;
 
@@ -160,20 +165,23 @@ struct AudioRec {
 			return;
 
 		/* Keep timeline aligned across all separated audio files even when a source was silent */
-		if (!self->hasFirstTs) {
-			self->hasFirstTs = true;
-			if (data->timestamp > self->sessionStartNs + 50000000ULL) {
-				uint64_t leadNs = std::min<uint64_t>(data->timestamp - self->sessionStartNs, 10000000000ULL);
-				size_t leadFrames = (size_t)util_mul_div64(leadNs, sr, 1000000000ULL);
-				self->fifo.insert(self->fifo.end(), leadFrames * ch, 0.0f);
+		if (self->syncGaps) {
+			if (!self->hasFirstTs) {
+				self->hasFirstTs = true;
+				if (data->timestamp > self->sessionStartNs + 50000000ULL) {
+					uint64_t leadNs = std::min<uint64_t>(data->timestamp - self->sessionStartNs,
+									     10000000000ULL);
+					size_t leadFrames = (size_t)util_mul_div64(leadNs, sr, 1000000000ULL);
+					self->fifo.insert(self->fifo.end(), leadFrames * ch, 0.0f);
+				}
+				self->nextTsNs = data->timestamp;
+			} else if (data->timestamp > self->nextTsNs + 50000000ULL) {
+				uint64_t gapNs = std::min<uint64_t>(data->timestamp - self->nextTsNs, 5000000000ULL);
+				size_t gapFrames = (size_t)util_mul_div64(gapNs, sr, 1000000000ULL);
+				self->fifo.insert(self->fifo.end(), gapFrames * ch, 0.0f);
 			}
-			self->nextTsNs = data->timestamp;
-		} else if (data->timestamp > self->nextTsNs + 50000000ULL) {
-			uint64_t gapNs = std::min<uint64_t>(data->timestamp - self->nextTsNs, 5000000000ULL);
-			size_t gapFrames = (size_t)util_mul_div64(gapNs, sr, 1000000000ULL);
-			self->fifo.insert(self->fifo.end(), gapFrames * ch, 0.0f);
+			self->nextTsNs = data->timestamp + util_mul_div64(data->frames, 1000000000ULL, sr);
 		}
-		self->nextTsNs = data->timestamp + util_mul_div64(data->frames, 1000000000ULL, sr);
 
 		/* Cap buffer at ~10 seconds to prevent unbounded RAM growth if disk stalls */
 		size_t maxSamples = (size_t)sr * ch * 10;
@@ -186,10 +194,22 @@ struct AudioRec {
 			/* OBS source audio capture callbacks deliver AUDIO_FORMAT_FLOAT_PLANAR */
 			size_t oldSize = self->fifo.size();
 			self->fifo.resize(oldSize + (size_t)data->frames * ch);
+			uint32_t srcCh = self->obsChannels;
 			for (uint32_t i = 0; i < data->frames; i++) {
-				for (uint32_t c = 0; c < ch; c++) {
-					const float *plane = reinterpret_cast<const float *>(data->data[c]);
-					self->fifo[oldSize + i * ch + c] = plane ? plane[i] : 0.0f;
+				if (ch == 1 && srcCh > 1) {
+					float sum = 0.0f;
+					for (uint32_t c = 0; c < srcCh; c++) {
+						const float *plane = reinterpret_cast<const float *>(data->data[c]);
+						sum += plane ? plane[i] : 0.0f;
+					}
+					self->fifo[oldSize + i] = sum / (float)srcCh;
+				} else {
+					for (uint32_t c = 0; c < ch; c++) {
+						const float *plane =
+							c < srcCh ? reinterpret_cast<const float *>(data->data[c])
+								  : reinterpret_cast<const float *>(data->data[0]);
+						self->fifo[oldSize + i * ch + c] = plane ? plane[i] : 0.0f;
+					}
 				}
 			}
 		}
@@ -205,10 +225,10 @@ struct AudioRec {
 			return false;
 		}
 		uint8_t hdr[44] = {};
-		uint16_t bitsPerSample = 16;
+		uint16_t bitsPerSample = (uint16_t)(wavBits == 32 ? 32 : (wavBits == 24 ? 24 : 16));
 		uint16_t blockAlign = (uint16_t)(channels * (bitsPerSample / 8));
 		uint32_t byteRate = sampleRate * blockAlign;
-		uint16_t audioFmt = 1; /* PCM */
+		uint16_t audioFmt = (bitsPerSample == 32) ? 3 : 1; /* 3 = IEEE float, 1 = PCM */
 		uint32_t fmtSize = 16;
 		uint16_t ch16 = (uint16_t)channels;
 
@@ -232,13 +252,30 @@ struct AudioRec {
 	{
 		if (!wavFile || !frames)
 			return;
-		std::vector<int16_t> pcm(frames * channels);
-		for (size_t i = 0; i < pcm.size(); i++) {
-			float v = std::clamp(interleaved[i], -1.0f, 1.0f);
-			pcm[i] = (int16_t)(v * 32767.0f);
+		size_t n = frames * channels;
+		if (wavBits == 32) {
+			size_t written = fwrite(interleaved, sizeof(float), n, wavFile);
+			wavDataBytes += (uint64_t)written * sizeof(float);
+		} else if (wavBits == 24) {
+			std::vector<uint8_t> pcm(n * 3);
+			for (size_t i = 0; i < n; i++) {
+				float v = std::clamp(interleaved[i], -1.0f, 1.0f);
+				int32_t s = (int32_t)(v * 8388607.0f);
+				pcm[i * 3 + 0] = (uint8_t)(s & 0xFF);
+				pcm[i * 3 + 1] = (uint8_t)((s >> 8) & 0xFF);
+				pcm[i * 3 + 2] = (uint8_t)((s >> 16) & 0xFF);
+			}
+			size_t written = fwrite(pcm.data(), 3, n, wavFile);
+			wavDataBytes += (uint64_t)written * 3;
+		} else {
+			std::vector<int16_t> pcm(n);
+			for (size_t i = 0; i < n; i++) {
+				float v = std::clamp(interleaved[i], -1.0f, 1.0f);
+				pcm[i] = (int16_t)(v * 32767.0f);
+			}
+			size_t written = fwrite(pcm.data(), sizeof(int16_t), n, wavFile);
+			wavDataBytes += (uint64_t)written * sizeof(int16_t);
 		}
-		size_t written = fwrite(pcm.data(), sizeof(int16_t), pcm.size(), wavFile);
-		wavDataBytes += (uint64_t)written * sizeof(int16_t);
 	}
 
 	void CloseWav()
@@ -285,7 +322,7 @@ struct AudioRec {
 		codecCtx->sample_fmt = isFlac ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_FLTP;
 		codecCtx->time_base = AVRational{1, (int)sampleRate};
 		if (!isFlac)
-			codecCtx->bit_rate = 256000;
+			codecCtx->bit_rate = (int64_t)aacBitrateKbps * 1000;
 		if (fmtCtx->oformat->flags & AVFMT_GLOBALHEADER)
 			codecCtx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
 
@@ -432,7 +469,8 @@ struct AudioRec {
 			CloseFfmpeg(true);
 	}
 
-	bool Start(obs_source_t *src, const QString &path, const QString &fmt, uint64_t startNs)
+	bool Start(obs_source_t *src, const QString &path, const QString &fmt, int bits, int bitrateKbps,
+		   int channelsMode, bool padSync, uint64_t startNs)
 	{
 		const struct audio_output_info *aoi = audio_output_get_info(obs_get_audio());
 		if (!aoi)
@@ -441,10 +479,14 @@ struct AudioRec {
 		sourceName = QString::fromUtf8(obs_source_get_name(src));
 		filePath = path;
 		format = fmt;
+		wavBits = bits;
+		aacBitrateKbps = bitrateKbps;
+		syncGaps = padSync;
 		sampleRate = aoi->samples_per_sec ? aoi->samples_per_sec : 48000;
-		channels = get_audio_channels(aoi->speakers);
-		if (!channels)
-			channels = 2;
+		obsChannels = get_audio_channels(aoi->speakers);
+		if (!obsChannels)
+			obsChannels = 2;
+		channels = (channelsMode == 1) ? 1 : (channelsMode == 2 ? 2 : obsChannels);
 		sessionStartNs = startNs;
 
 		bool ok = (format == "wav") ? OpenWav() : OpenFfmpeg();
@@ -519,7 +561,8 @@ struct VideoRec : std::enable_shared_from_this<VideoRec> {
 			self->onStopped(self);
 	}
 
-	bool Start(obs_source_t *src, const QString &path, const QString &encId, int bitrateKbps, int audioTrack,
+	bool Start(obs_source_t *src, const QString &path, const QString &encId, const QString &rc, int cq,
+		   int bitrateKbps, const QString &presetMode, int keyintSec, uint32_t maxHeight, int audioTrack,
 		   audio_t *silentAudio)
 	{
 		struct obs_video_info ovi;
@@ -537,8 +580,17 @@ struct VideoRec : std::enable_shared_from_this<VideoRec> {
 		}
 		cx &= ~1u;
 		cy &= ~1u;
-		ovi.base_width = ovi.output_width = cx;
-		ovi.base_height = ovi.output_height = cy;
+		ovi.base_width = cx;
+		ovi.base_height = cy;
+		if (maxHeight > 0 && cy > maxHeight) {
+			ovi.output_height = maxHeight & ~1u;
+			ovi.output_width = ((uint32_t)((uint64_t)cx * ovi.output_height / cy)) & ~1u;
+			if (!ovi.output_width)
+				ovi.output_width = 2;
+		} else {
+			ovi.output_width = cx;
+			ovi.output_height = cy;
+		}
 
 		view = obs_view_create();
 		obs_view_set_source(view, 0, src);
@@ -554,21 +606,42 @@ struct VideoRec : std::enable_shared_from_this<VideoRec> {
 					  : DefaultEncoder();
 		std::string eidStr(eid);
 
+		auto applyEncSettings = [&](obs_data_t *s, const std::string &id) {
+			obs_data_set_int(s, "keyint_sec", keyintSec);
+			bool isX264 = (id == "obs_x264");
+			bool isNvenc = (id.find("nvenc") != std::string::npos);
+			if (rc == "CQP") {
+				if (isX264) {
+					obs_data_set_string(s, "rate_control", "CRF");
+					obs_data_set_int(s, "crf", cq);
+				} else {
+					obs_data_set_string(s, "rate_control", "CQP");
+					obs_data_set_int(s, "cqp", cq);
+				}
+			} else {
+				obs_data_set_string(s, "rate_control", rc.toUtf8().constData());
+				obs_data_set_int(s, "bitrate", bitrateKbps);
+			}
+			if (isX264) {
+				const char *p = presetMode == "quality" ? "slow"
+							: (presetMode == "fast" ? "veryfast" : "medium");
+				obs_data_set_string(s, "preset", p);
+			} else if (isNvenc) {
+				const char *p = presetMode == "quality" ? "p5"
+							: (presetMode == "fast" ? "p2" : "p4");
+				obs_data_set_string(s, "preset", p);
+			}
+		};
+
 		OBSDataAutoRelease vs = obs_encoder_defaults(eidStr.c_str());
 		if (!vs)
 			vs = obs_data_create();
-		obs_data_set_string(vs, "rate_control", "CBR");
-		obs_data_set_int(vs, "bitrate", bitrateKbps);
-		obs_data_set_int(vs, "keyint_sec", 2);
-		if (eidStr == "obs_x264")
-			obs_data_set_string(vs, "preset", "veryfast");
+		applyEncSettings(vs, eidStr);
 		venc = obs_video_encoder_create(eidStr.c_str(), encName.toUtf8().constData(), vs, nullptr);
 		if (!venc && eidStr != "obs_x264") {
 			OBSDataAutoRelease x264s = obs_data_create();
-			obs_data_set_string(x264s, "rate_control", "CBR");
-			obs_data_set_int(x264s, "bitrate", bitrateKbps);
-			obs_data_set_string(x264s, "preset", "veryfast");
 			eidStr = "obs_x264";
+			applyEncSettings(x264s, eidStr);
 			venc = obs_video_encoder_create("obs_x264", encName.toUtf8().constData(), x264s, nullptr);
 		}
 		if (!venc) {
@@ -643,9 +716,18 @@ public:
 	QLineEdit *audioFolderEdit = nullptr;
 	QComboBox *videoFmt = nullptr;
 	QComboBox *videoEnc = nullptr;
+	QComboBox *videoRc = nullptr;
+	QSpinBox *videoCq = nullptr;
 	QSpinBox *videoBitrate = nullptr;
+	QComboBox *videoPreset = nullptr;
+	QSpinBox *videoKeyint = nullptr;
+	QComboBox *videoScale = nullptr;
 	QComboBox *videoAudio = nullptr;
 	QComboBox *audioFmt = nullptr;
+	QComboBox *audioWavBits = nullptr;
+	QComboBox *audioBitrate = nullptr;
+	QComboBox *audioChannels = nullptr;
+	QCheckBox *audioSyncGaps = nullptr;
 	QPushButton *startStopBtn = nullptr;
 	QPushButton *openFolderBtn = nullptr;
 	QLabel *statusLabel = nullptr;
@@ -665,65 +747,57 @@ public:
 	MultiRecordWidget(OBSBasic *m, QWidget *parent = nullptr) : QWidget(parent), main(m)
 	{
 		auto *outer = new QVBoxLayout(this);
-		outer->setContentsMargins(0, 0, 0, 0);
+		outer->setContentsMargins(6, 6, 6, 6);
+		outer->setSpacing(6);
 
-		auto *scroll = new QScrollArea(this);
-		scroll->setWidgetResizable(true);
-		scroll->setFrameShape(QFrame::NoFrame);
-		auto *body = new QWidget(scroll);
-		auto *lay = new QVBoxLayout(body);
-		lay->setContentsMargins(6, 6, 6, 6);
+		auto *tabs = new QTabWidget(this);
+
+		/* ---- Tab 1: Sources & Session ---- */
+		auto *recScroll = new QScrollArea(tabs);
+		recScroll->setWidgetResizable(true);
+		recScroll->setFrameShape(QFrame::NoFrame);
+		auto *recTab = new QWidget(recScroll);
+		auto *lay = new QVBoxLayout(recTab);
+		lay->setContentsMargins(4, 6, 4, 4);
 		lay->setSpacing(6);
 
-		/* Scenes & Video Sources */
-		auto *vBox = new QGroupBox(T("Myobs.MultiRecord.Scenes"), body);
+		auto *vBox = new QGroupBox(T("Myobs.MultiRecord.Scenes"), recTab);
 		auto *vLay = new QVBoxLayout(vBox);
 		vLay->setContentsMargins(6, 6, 6, 6);
 		videoList = new QListWidget(vBox);
-		videoList->setMaximumHeight(130);
+		videoList->setMaximumHeight(125);
 		vLay->addWidget(videoList);
 		lay->addWidget(vBox);
 
-		/* Separated Audio Sources */
-		auto *aBox = new QGroupBox(T("Myobs.MultiRecord.Audio"), body);
+		auto *aBox = new QGroupBox(T("Myobs.MultiRecord.Audio"), recTab);
 		auto *aLay = new QVBoxLayout(aBox);
 		aLay->setContentsMargins(6, 6, 6, 6);
 		audioList = new QListWidget(aBox);
-		audioList->setMaximumHeight(130);
+		audioList->setMaximumHeight(125);
 		aLay->addWidget(audioList);
 		lay->addWidget(aBox);
 
 		auto *listBtnRow = new QHBoxLayout();
-		auto *refreshBtn = new QPushButton(T("Myobs.MultiRecord.Refresh"), body);
+		auto *refreshBtn = new QPushButton(T("Myobs.MultiRecord.Refresh"), recTab);
 		connect(refreshBtn, &QPushButton::clicked, this, [this]() { RefreshLists(); });
-		auto *addAppBtn = new QPushButton(T("Myobs.MultiRecord.AddAppAudio"), body);
+		auto *addAppBtn = new QPushButton(T("Myobs.MultiRecord.AddAppAudio"), recTab);
 		connect(addAppBtn, &QPushButton::clicked, this, [this]() { ShowAddAppAudioDialog(); });
 		listBtnRow->addWidget(refreshBtn);
 		listBtnRow->addWidget(addAppBtn, 1);
 		lay->addLayout(listBtnRow);
 
-		/* Options */
-		followMain = new QCheckBox(T("Myobs.MultiRecord.FollowMain"), body);
-		useSubfolder = new QCheckBox(T("Myobs.MultiRecord.Subfolder"), body);
-		useSubfolder->setChecked(true);
-		separateVA = new QCheckBox(T("Myobs.MultiRecord.SeparateVA"), body);
-		separateVA->setChecked(true);
-		lay->addWidget(followMain);
-		lay->addWidget(useSubfolder);
-		lay->addWidget(separateVA);
-
-		auto *form = new QFormLayout();
-		form->setContentsMargins(0, 2, 0, 2);
-
-		sessionNameEdit = new QLineEdit(body);
+		auto *sessForm = new QFormLayout();
+		sessForm->setContentsMargins(0, 2, 0, 2);
+		sessionNameEdit = new QLineEdit(recTab);
 		sessionNameEdit->setPlaceholderText(T("Myobs.MultiRecord.SessionNamePlaceholder"));
-		form->addRow(T("Myobs.MultiRecord.SessionName"), sessionNameEdit);
+		sessForm->addRow(T("Myobs.MultiRecord.SessionName"), sessionNameEdit);
 
-		auto addFolderRow = [&](const QString &label, const QString &placeholder, QLineEdit *&edit) {
+		auto addFolderRow = [&](QWidget *parentW, QFormLayout *targetForm, const QString &label,
+					const QString &placeholder, QLineEdit *&edit) {
 			auto *row = new QHBoxLayout();
-			edit = new QLineEdit(body);
+			edit = new QLineEdit(parentW);
 			edit->setPlaceholderText(placeholder);
-			auto *browse = new QPushButton(T("Myobs.MultiRecord.Browse"), body);
+			auto *browse = new QPushButton(T("Myobs.MultiRecord.Browse"), parentW);
 			connect(browse, &QPushButton::clicked, this, [this, label, edit]() {
 				QString dir = QFileDialog::getExistingDirectory(this, label, edit->text());
 				if (!dir.isEmpty())
@@ -731,21 +805,40 @@ public:
 			});
 			row->addWidget(edit, 1);
 			row->addWidget(browse);
-			form->addRow(label, row);
+			targetForm->addRow(label, row);
 		};
-		addFolderRow(T("Myobs.MultiRecord.Folder"), T("Myobs.MultiRecord.FolderPlaceholder"), folderEdit);
-		addFolderRow(T("Myobs.MultiRecord.VideoFolder"), T("Myobs.MultiRecord.VideoFolderPlaceholder"),
-			     videoFolderEdit);
-		addFolderRow(T("Myobs.MultiRecord.AudioFolder"), T("Myobs.MultiRecord.AudioFolderPlaceholder"),
-			     audioFolderEdit);
+		addFolderRow(recTab, sessForm, T("Myobs.MultiRecord.Folder"), T("Myobs.MultiRecord.FolderPlaceholder"),
+			     folderEdit);
+		lay->addLayout(sessForm);
 
-		videoFmt = new QComboBox(body);
+		followMain = new QCheckBox(T("Myobs.MultiRecord.FollowMain"), recTab);
+		useSubfolder = new QCheckBox(T("Myobs.MultiRecord.Subfolder"), recTab);
+		useSubfolder->setChecked(true);
+		separateVA = new QCheckBox(T("Myobs.MultiRecord.SeparateVA"), recTab);
+		separateVA->setChecked(true);
+		lay->addWidget(followMain);
+		lay->addWidget(useSubfolder);
+		lay->addWidget(separateVA);
+		lay->addStretch(1);
+		recScroll->setWidget(recTab);
+		tabs->addTab(recScroll, T("Myobs.MultiRecord.Tab.Record"));
+
+		/* ---- Tab 2: Video Settings ---- */
+		auto *vidScroll = new QScrollArea(tabs);
+		vidScroll->setWidgetResizable(true);
+		vidScroll->setFrameShape(QFrame::NoFrame);
+		auto *vidTab = new QWidget(vidScroll);
+		auto *vForm = new QFormLayout(vidTab);
+		vForm->setContentsMargins(6, 8, 6, 6);
+		vForm->setSpacing(6);
+
+		videoFmt = new QComboBox(vidTab);
 		videoFmt->addItem("MKV", "mkv");
 		videoFmt->addItem("MP4", "mp4");
 		videoFmt->addItem("MOV", "mov");
-		form->addRow(T("Myobs.MultiRecord.VideoFormat"), videoFmt);
+		vForm->addRow(T("Myobs.MultiRecord.VideoFormat"), videoFmt);
 
-		videoEnc = new QComboBox(body);
+		videoEnc = new QComboBox(vidTab);
 		const char *eid = nullptr;
 		for (size_t i = 0; obs_enum_encoder_types(i, &eid); i++) {
 			if (obs_get_encoder_type(eid) != OBS_ENCODER_VIDEO)
@@ -758,33 +851,122 @@ public:
 		int defIdx = videoEnc->findData(QString::fromUtf8(DefaultEncoder()));
 		if (defIdx >= 0)
 			videoEnc->setCurrentIndex(defIdx);
-		form->addRow(T("Myobs.MultiRecord.VideoEncoder"), videoEnc);
+		vForm->addRow(T("Myobs.MultiRecord.VideoEncoder"), videoEnc);
 
-		videoBitrate = new QSpinBox(body);
+		videoRc = new QComboBox(vidTab);
+		videoRc->addItem("CQP / CRF", "CQP");
+		videoRc->addItem("CBR", "CBR");
+		videoRc->addItem("VBR", "VBR");
+		vForm->addRow(T("Myobs.MultiRecord.RateControl"), videoRc);
+
+		videoCq = new QSpinBox(vidTab);
+		videoCq->setRange(12, 34);
+		videoCq->setValue(18);
+		vForm->addRow(T("Myobs.MultiRecord.CQ"), videoCq);
+
+		videoBitrate = new QSpinBox(vidTab);
 		videoBitrate->setRange(1000, 150000);
 		videoBitrate->setSingleStep(1000);
-		videoBitrate->setValue(12000);
+		videoBitrate->setValue(16000);
 		videoBitrate->setSuffix(" kbps");
-		form->addRow(T("Myobs.MultiRecord.VideoBitrate"), videoBitrate);
+		vForm->addRow(T("Myobs.MultiRecord.VideoBitrate"), videoBitrate);
 
-		videoAudio = new QComboBox(body);
+		auto updateRcVis = [this]() {
+			bool isCq = videoRc->currentData().toString() == "CQP";
+			videoCq->setEnabled(isCq);
+			videoBitrate->setEnabled(!isCq);
+		};
+		connect(videoRc, &QComboBox::currentIndexChanged, this, [updateRcVis]() { updateRcVis(); });
+		updateRcVis();
+
+		videoPreset = new QComboBox(vidTab);
+		videoPreset->addItem(T("Myobs.MultiRecord.Preset.Quality"), "quality");
+		videoPreset->addItem(T("Myobs.MultiRecord.Preset.Balanced"), "balanced");
+		videoPreset->addItem(T("Myobs.MultiRecord.Preset.Fast"), "fast");
+		vForm->addRow(T("Myobs.MultiRecord.Preset"), videoPreset);
+
+		videoKeyint = new QSpinBox(vidTab);
+		videoKeyint->setRange(1, 10);
+		videoKeyint->setValue(2);
+		videoKeyint->setSuffix(" s");
+		vForm->addRow(T("Myobs.MultiRecord.Keyint"), videoKeyint);
+
+		videoScale = new QComboBox(vidTab);
+		videoScale->addItem(T("Myobs.MultiRecord.VideoScale.Native"), 0);
+		videoScale->addItem("1080p", 1080);
+		videoScale->addItem("720p", 720);
+		videoScale->addItem("480p", 480);
+		vForm->addRow(T("Myobs.MultiRecord.VideoScale"), videoScale);
+
+		videoAudio = new QComboBox(vidTab);
 		videoAudio->addItem(T("Myobs.MultiRecord.VideoAudio.Silent"), 0);
 		for (int i = 1; i <= MAX_AUDIO_MIXES; i++)
 			videoAudio->addItem(QString(T("Myobs.MultiRecord.VideoAudio.Track")).arg(i), i);
-		form->addRow(T("Myobs.MultiRecord.VideoAudio"), videoAudio);
+		vForm->addRow(T("Myobs.MultiRecord.VideoAudio"), videoAudio);
 
-		audioFmt = new QComboBox(body);
+		addFolderRow(vidTab, vForm, T("Myobs.MultiRecord.VideoFolder"),
+			     T("Myobs.MultiRecord.VideoFolderPlaceholder"), videoFolderEdit);
+		vidScroll->setWidget(vidTab);
+		tabs->addTab(vidScroll, T("Myobs.MultiRecord.Tab.Video"));
+
+		/* ---- Tab 3: Audio Settings ---- */
+		auto *audScroll = new QScrollArea(tabs);
+		audScroll->setWidgetResizable(true);
+		audScroll->setFrameShape(QFrame::NoFrame);
+		auto *audTab = new QWidget(audScroll);
+		auto *aForm = new QFormLayout(audTab);
+		aForm->setContentsMargins(6, 8, 6, 6);
+		aForm->setSpacing(6);
+
+		audioFmt = new QComboBox(audTab);
 		audioFmt->addItem(T("Myobs.MultiRecord.AudioFormat.Wav"), "wav");
 		audioFmt->addItem(T("Myobs.MultiRecord.AudioFormat.Flac"), "flac");
 		audioFmt->addItem(T("Myobs.MultiRecord.AudioFormat.M4a"), "m4a");
-		form->addRow(T("Myobs.MultiRecord.AudioFormat"), audioFmt);
+		aForm->addRow(T("Myobs.MultiRecord.AudioFormat"), audioFmt);
 
-		lay->addLayout(form);
+		audioWavBits = new QComboBox(audTab);
+		audioWavBits->addItem(T("Myobs.MultiRecord.WavDepth.16"), 16);
+		audioWavBits->addItem(T("Myobs.MultiRecord.WavDepth.24"), 24);
+		audioWavBits->addItem(T("Myobs.MultiRecord.WavDepth.32f"), 32);
+		aForm->addRow(T("Myobs.MultiRecord.WavDepth"), audioWavBits);
 
-		/* Controls */
+		audioBitrate = new QComboBox(audTab);
+		audioBitrate->addItem("128 kbps", 128);
+		audioBitrate->addItem("192 kbps", 192);
+		audioBitrate->addItem("256 kbps", 256);
+		audioBitrate->addItem("320 kbps", 320);
+		audioBitrate->setCurrentIndex(2);
+		aForm->addRow(T("Myobs.MultiRecord.AudioBitrate"), audioBitrate);
+
+		auto updateAudVis = [this]() {
+			QString f = audioFmt->currentData().toString();
+			audioWavBits->setEnabled(f == "wav");
+			audioBitrate->setEnabled(f == "m4a");
+		};
+		connect(audioFmt, &QComboBox::currentIndexChanged, this, [updateAudVis]() { updateAudVis(); });
+		updateAudVis();
+
+		audioChannels = new QComboBox(audTab);
+		audioChannels->addItem(T("Myobs.MultiRecord.AudioChannels.Obs"), 0);
+		audioChannels->addItem(T("Myobs.MultiRecord.AudioChannels.Mono"), 1);
+		audioChannels->addItem(T("Myobs.MultiRecord.AudioChannels.Stereo"), 2);
+		aForm->addRow(T("Myobs.MultiRecord.AudioChannels"), audioChannels);
+
+		audioSyncGaps = new QCheckBox(T("Myobs.MultiRecord.SyncGaps"), audTab);
+		audioSyncGaps->setChecked(true);
+		aForm->addRow(QString(), audioSyncGaps);
+
+		addFolderRow(audTab, aForm, T("Myobs.MultiRecord.AudioFolder"),
+			     T("Myobs.MultiRecord.AudioFolderPlaceholder"), audioFolderEdit);
+		audScroll->setWidget(audTab);
+		tabs->addTab(audScroll, T("Myobs.MultiRecord.Tab.Audio"));
+
+		outer->addWidget(tabs, 1);
+
+		/* Pinned bottom controls */
 		auto *btnRow = new QHBoxLayout();
-		startStopBtn = new QPushButton(T("Myobs.MultiRecord.Start"), body);
-		openFolderBtn = new QPushButton(T("Myobs.MultiRecord.OpenFolder"), body);
+		startStopBtn = new QPushButton(T("Myobs.MultiRecord.Start"), this);
+		openFolderBtn = new QPushButton(T("Myobs.MultiRecord.OpenFolder"), this);
 		connect(startStopBtn, &QPushButton::clicked, this, [this]() {
 			if (active)
 				StopAll();
@@ -798,15 +980,11 @@ public:
 		});
 		btnRow->addWidget(startStopBtn, 1);
 		btnRow->addWidget(openFolderBtn);
-		lay->addLayout(btnRow);
+		outer->addLayout(btnRow);
 
-		statusLabel = new QLabel(T("Myobs.MultiRecord.Ready"), body);
+		statusLabel = new QLabel(T("Myobs.MultiRecord.Ready"), this);
 		statusLabel->setWordWrap(true);
-		lay->addWidget(statusLabel);
-		lay->addStretch(1);
-
-		scroll->setWidget(body);
-		outer->addWidget(scroll);
+		outer->addWidget(statusLabel);
 
 		elapsedTimer = new QTimer(this);
 		elapsedTimer->setInterval(1000);
@@ -1147,7 +1325,12 @@ public:
 
 		QString vExt = videoFmt->currentData().toString();
 		QString encId = videoEnc->currentData().toString();
+		QString rc = videoRc->currentData().toString();
+		int cq = videoCq->value();
 		int kbps = videoBitrate->value();
+		QString presetMode = videoPreset->currentData().toString();
+		int keyintSec = videoKeyint->value();
+		uint32_t maxH = (uint32_t)videoScale->currentData().toInt();
 		for (const QString &name : vNames) {
 			OBSSourceAutoRelease src = obs_get_source_by_name(name.toUtf8().constData());
 			if (!src)
@@ -1183,11 +1366,16 @@ public:
 					},
 					Qt::QueuedConnection);
 			};
-			if (rec->Start(src, path, encId, kbps, vAudioTrack, silentAudio))
+			if (rec->Start(src, path, encId, rc, cq, kbps, presetMode, keyintSec, maxH, vAudioTrack,
+				       silentAudio))
 				videoRecs.push_back(std::move(rec));
 		}
 
 		QString aExt = audioFmt->currentData().toString();
+		int wavBits = audioWavBits->currentData().toInt();
+		int aBitrate = audioBitrate->currentData().toInt();
+		int aChMode = audioChannels->currentData().toInt();
+		bool padSync = audioSyncGaps->isChecked();
 		for (const QString &name : aNames) {
 			OBSSourceAutoRelease src = obs_get_source_by_name(name.toUtf8().constData());
 			if (!src)
@@ -1196,7 +1384,7 @@ public:
 								 : QString("%1 %2").arg(SanitizeName(name), stamp);
 			QString path = UniquePath(aDir, base, aExt);
 			auto rec = std::make_unique<AudioRec>();
-			if (rec->Start(src, path, aExt, sessionStartNs))
+			if (rec->Start(src, path, aExt, wavBits, aBitrate, aChMode, padSync, sessionStartNs))
 				audioRecs.push_back(std::move(rec));
 		}
 
@@ -1307,12 +1495,30 @@ public:
 			setCombo(videoFmt, QString::fromUtf8(obs_data_get_string(d, "vfmt")));
 		if (obs_data_has_user_value(d, "venc"))
 			setCombo(videoEnc, QString::fromUtf8(obs_data_get_string(d, "venc")));
+		if (obs_data_has_user_value(d, "vrc"))
+			setCombo(videoRc, QString::fromUtf8(obs_data_get_string(d, "vrc")));
+		if (obs_data_has_user_value(d, "vcq"))
+			videoCq->setValue((int)obs_data_get_int(d, "vcq"));
 		if (obs_data_has_user_value(d, "vbitrate"))
 			videoBitrate->setValue((int)obs_data_get_int(d, "vbitrate"));
+		if (obs_data_has_user_value(d, "vpreset"))
+			setCombo(videoPreset, QString::fromUtf8(obs_data_get_string(d, "vpreset")));
+		if (obs_data_has_user_value(d, "vkeyint"))
+			videoKeyint->setValue((int)obs_data_get_int(d, "vkeyint"));
+		if (obs_data_has_user_value(d, "vscale"))
+			setCombo(videoScale, (int)obs_data_get_int(d, "vscale"));
 		if (obs_data_has_user_value(d, "vaudio"))
 			setCombo(videoAudio, (int)obs_data_get_int(d, "vaudio"));
 		if (obs_data_has_user_value(d, "afmt"))
 			setCombo(audioFmt, QString::fromUtf8(obs_data_get_string(d, "afmt")));
+		if (obs_data_has_user_value(d, "awavbits"))
+			setCombo(audioWavBits, (int)obs_data_get_int(d, "awavbits"));
+		if (obs_data_has_user_value(d, "abitrate"))
+			setCombo(audioBitrate, (int)obs_data_get_int(d, "abitrate"));
+		if (obs_data_has_user_value(d, "achannels"))
+			setCombo(audioChannels, (int)obs_data_get_int(d, "achannels"));
+		if (obs_data_has_user_value(d, "asyncgaps"))
+			audioSyncGaps->setChecked(obs_data_get_bool(d, "asyncgaps"));
 	}
 
 	void Save(obs_data_t *d) const
@@ -1337,9 +1543,18 @@ public:
 		obs_data_set_string(d, "afolder", audioFolderEdit->text().toUtf8().constData());
 		obs_data_set_string(d, "vfmt", videoFmt->currentData().toString().toUtf8().constData());
 		obs_data_set_string(d, "venc", videoEnc->currentData().toString().toUtf8().constData());
+		obs_data_set_string(d, "vrc", videoRc->currentData().toString().toUtf8().constData());
+		obs_data_set_int(d, "vcq", videoCq->value());
 		obs_data_set_int(d, "vbitrate", videoBitrate->value());
+		obs_data_set_string(d, "vpreset", videoPreset->currentData().toString().toUtf8().constData());
+		obs_data_set_int(d, "vkeyint", videoKeyint->value());
+		obs_data_set_int(d, "vscale", videoScale->currentData().toInt());
 		obs_data_set_int(d, "vaudio", videoAudio->currentData().toInt());
 		obs_data_set_string(d, "afmt", audioFmt->currentData().toString().toUtf8().constData());
+		obs_data_set_int(d, "awavbits", audioWavBits->currentData().toInt());
+		obs_data_set_int(d, "abitrate", audioBitrate->currentData().toInt());
+		obs_data_set_int(d, "achannels", audioChannels->currentData().toInt());
+		obs_data_set_bool(d, "asyncgaps", audioSyncGaps->isChecked());
 	}
 };
 
