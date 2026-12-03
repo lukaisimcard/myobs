@@ -1,0 +1,1253 @@
+/* myobs: Multi-Record dock (Docks > Multi-Record (myobs)).
+ * Record multiple scenes and video sources simultaneously (each to its own video file), and
+ * record multiple audio sources (mic, game, window, speaker, music, etc.) separated from each
+ * other into individual audio files (WAV / FLAC / M4A) with timestamp-aligned silence padding.
+ * Zero cost when idle: no views, encoders, audio callbacks, or writer threads exist until started. */
+#include "MyobsControl.hpp"
+
+#include <obs-frontend-api.h>
+#include <util/platform.h>
+#include <util/threading.h>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/opt.h>
+}
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMetaObject>
+#include <QPointer>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSpinBox>
+#include <QTimer>
+#include <QUrl>
+#include <QVBoxLayout>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace std;
+
+namespace myobs {
+namespace {
+
+static const char *kPrefEncoders[] = {"obs_nvenc_h264_tex", "jim_nvenc", "obs_nvenc_hevc_tex", "h264_texture_amf",
+				      "obs_qsv11_v2",       "obs_qsv11", "obs_x264"};
+
+static bool EncoderUsable(const char *id)
+{
+	const char *eid = nullptr;
+	for (size_t i = 0; obs_enum_encoder_types(i, &eid); i++) {
+		if (strcmp(eid, id) == 0) {
+			uint32_t caps = obs_get_encoder_caps(id);
+			return (caps & (OBS_ENCODER_CAP_DEPRECATED | OBS_ENCODER_CAP_INTERNAL)) == 0;
+		}
+	}
+	return false;
+}
+
+static const char *DefaultEncoder()
+{
+	for (const char *id : kPrefEncoders) {
+		if (EncoderUsable(id))
+			return id;
+	}
+	return "obs_x264";
+}
+
+static QString SanitizeName(const QString &name)
+{
+	QString out = name.trimmed();
+	if (out.isEmpty())
+		out = "Source";
+	for (QChar &c : out) {
+		if (QString("\\/:*?\"<>|").contains(c))
+			c = '_';
+	}
+	return out;
+}
+
+static QString UniquePath(const QString &dir, const QString &base, const QString &ext)
+{
+	QString p = dir + "/" + base + "." + ext;
+	if (!QFileInfo::exists(p))
+		return p;
+	for (int i = 2; i < 1000; i++) {
+		QString cand = QString("%1/%2 (%3).%4").arg(dir, base).arg(i).arg(ext);
+		if (!QFileInfo::exists(cand))
+			return cand;
+	}
+	return p;
+}
+
+static bool SilentAudioInputCb(void *, uint64_t, uint64_t, uint64_t *, uint32_t, struct audio_output_data *)
+{
+	return true;
+}
+
+/* ---- Separated Audio Writer (runs disk I/O + encoding on its own low-priority thread) ---- */
+
+struct AudioRec {
+	OBSSource source;
+	QString sourceName;
+	QString filePath;
+	QString format; /* "wav", "flac", "m4a" */
+	uint32_t sampleRate = 48000;
+	uint32_t channels = 2;
+	uint64_t sessionStartNs = 0;
+
+	std::mutex mtx;
+	std::condition_variable cv;
+	std::deque<float> fifo; /* planar-converted-to-interleaved float samples */
+	bool hasFirstTs = false;
+	uint64_t nextTsNs = 0;
+	std::atomic<bool> stopping{false};
+	bool callbackAttached = false;
+	std::thread thread;
+
+	/* WAV state */
+	FILE *wavFile = nullptr;
+	uint64_t wavDataBytes = 0;
+
+	/* FFmpeg state (FLAC / M4A) */
+	AVFormatContext *fmtCtx = nullptr;
+	AVCodecContext *codecCtx = nullptr;
+	AVStream *stream = nullptr;
+	int64_t pts = 0;
+
+	static void OnAudioData(void *param, obs_source_t *, const struct audio_data *data, bool muted)
+	{
+		auto *self = static_cast<AudioRec *>(param);
+		if (!data || !data->frames || self->stopping.load(std::memory_order_relaxed))
+			return;
+
+		uint32_t ch = self->channels;
+		uint32_t sr = self->sampleRate;
+
+		std::lock_guard<std::mutex> lock(self->mtx);
+		if (self->stopping.load(std::memory_order_relaxed))
+			return;
+
+		/* Keep timeline aligned across all separated audio files even when a source was silent */
+		if (!self->hasFirstTs) {
+			self->hasFirstTs = true;
+			if (data->timestamp > self->sessionStartNs + 50000000ULL) {
+				uint64_t leadNs = std::min<uint64_t>(data->timestamp - self->sessionStartNs, 10000000000ULL);
+				size_t leadFrames = (size_t)util_mul_div64(leadNs, sr, 1000000000ULL);
+				self->fifo.insert(self->fifo.end(), leadFrames * ch, 0.0f);
+			}
+			self->nextTsNs = data->timestamp;
+		} else if (data->timestamp > self->nextTsNs + 50000000ULL) {
+			uint64_t gapNs = std::min<uint64_t>(data->timestamp - self->nextTsNs, 5000000000ULL);
+			size_t gapFrames = (size_t)util_mul_div64(gapNs, sr, 1000000000ULL);
+			self->fifo.insert(self->fifo.end(), gapFrames * ch, 0.0f);
+		}
+		self->nextTsNs = data->timestamp + util_mul_div64(data->frames, 1000000000ULL, sr);
+
+		/* Cap buffer at ~10 seconds to prevent unbounded RAM growth if disk stalls */
+		size_t maxSamples = (size_t)sr * ch * 10;
+		if (self->fifo.size() + (size_t)data->frames * ch > maxSamples)
+			return;
+
+		if (muted) {
+			self->fifo.insert(self->fifo.end(), (size_t)data->frames * ch, 0.0f);
+		} else {
+			/* OBS source audio capture callbacks deliver AUDIO_FORMAT_FLOAT_PLANAR */
+			size_t oldSize = self->fifo.size();
+			self->fifo.resize(oldSize + (size_t)data->frames * ch);
+			for (uint32_t i = 0; i < data->frames; i++) {
+				for (uint32_t c = 0; c < ch; c++) {
+					const float *plane = reinterpret_cast<const float *>(data->data[c]);
+					self->fifo[oldSize + i * ch + c] = plane ? plane[i] : 0.0f;
+				}
+			}
+		}
+		self->cv.notify_one();
+	}
+
+	bool OpenWav()
+	{
+		wavFile = os_fopen(filePath.toUtf8().constData(), "wb");
+		if (!wavFile) {
+			blog(LOG_WARNING, "[myobs] multi-record: failed to open WAV '%s'",
+			     filePath.toUtf8().constData());
+			return false;
+		}
+		uint8_t hdr[44] = {};
+		uint16_t bitsPerSample = 16;
+		uint16_t blockAlign = (uint16_t)(channels * (bitsPerSample / 8));
+		uint32_t byteRate = sampleRate * blockAlign;
+		uint16_t audioFmt = 1; /* PCM */
+		uint32_t fmtSize = 16;
+		uint16_t ch16 = (uint16_t)channels;
+
+		memcpy(hdr + 0, "RIFF", 4);
+		memcpy(hdr + 8, "WAVE", 4);
+		memcpy(hdr + 12, "fmt ", 4);
+		memcpy(hdr + 16, &fmtSize, 4);
+		memcpy(hdr + 20, &audioFmt, 2);
+		memcpy(hdr + 22, &ch16, 2);
+		memcpy(hdr + 24, &sampleRate, 4);
+		memcpy(hdr + 28, &byteRate, 4);
+		memcpy(hdr + 32, &blockAlign, 2);
+		memcpy(hdr + 34, &bitsPerSample, 2);
+		memcpy(hdr + 36, "data", 4);
+		fwrite(hdr, 1, 44, wavFile);
+		wavDataBytes = 0;
+		return true;
+	}
+
+	void WriteWavFrames(const float *interleaved, size_t frames)
+	{
+		if (!wavFile || !frames)
+			return;
+		std::vector<int16_t> pcm(frames * channels);
+		for (size_t i = 0; i < pcm.size(); i++) {
+			float v = std::clamp(interleaved[i], -1.0f, 1.0f);
+			pcm[i] = (int16_t)(v * 32767.0f);
+		}
+		size_t written = fwrite(pcm.data(), sizeof(int16_t), pcm.size(), wavFile);
+		wavDataBytes += (uint64_t)written * sizeof(int16_t);
+	}
+
+	void CloseWav()
+	{
+		if (!wavFile)
+			return;
+		uint32_t data32 = (uint32_t)std::min<uint64_t>(wavDataBytes, 0xFFFFFFFFULL - 36);
+		uint32_t riff32 = data32 + 36;
+		fseek(wavFile, 4, SEEK_SET);
+		fwrite(&riff32, 4, 1, wavFile);
+		fseek(wavFile, 40, SEEK_SET);
+		fwrite(&data32, 4, 1, wavFile);
+		fclose(wavFile);
+		wavFile = nullptr;
+	}
+
+	bool OpenFfmpeg()
+	{
+		bool isFlac = (format == "flac");
+		const char *muxName = isFlac ? "flac" : "ipod";
+		AVCodecID codecId = isFlac ? AV_CODEC_ID_FLAC : AV_CODEC_ID_AAC;
+
+		if (avformat_alloc_output_context2(&fmtCtx, nullptr, muxName, filePath.toUtf8().constData()) < 0 ||
+		    !fmtCtx) {
+			blog(LOG_WARNING, "[myobs] multi-record: avformat alloc failed for '%s'",
+			     filePath.toUtf8().constData());
+			return false;
+		}
+		const AVCodec *codec = avcodec_find_encoder(codecId);
+		if (!codec) {
+			blog(LOG_WARNING, "[myobs] multi-record: encoder not found for '%s'",
+			     format.toUtf8().constData());
+			CloseFfmpeg(false);
+			return false;
+		}
+		stream = avformat_new_stream(fmtCtx, nullptr);
+		codecCtx = avcodec_alloc_context3(codec);
+		if (!stream || !codecCtx) {
+			CloseFfmpeg(false);
+			return false;
+		}
+		codecCtx->sample_rate = (int)sampleRate;
+		av_channel_layout_default(&codecCtx->ch_layout, (int)channels);
+		codecCtx->sample_fmt = isFlac ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_FLTP;
+		codecCtx->time_base = AVRational{1, (int)sampleRate};
+		if (!isFlac)
+			codecCtx->bit_rate = 256000;
+		if (fmtCtx->oformat->flags & AVFMT_GLOBALHEADER)
+			codecCtx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+
+		if (avcodec_open2(codecCtx, codec, nullptr) < 0) {
+			blog(LOG_WARNING, "[myobs] multi-record: avcodec_open2 failed for '%s'",
+			     filePath.toUtf8().constData());
+			CloseFfmpeg(false);
+			return false;
+		}
+		avcodec_parameters_from_context(stream->codecpar, codecCtx);
+		stream->time_base = codecCtx->time_base;
+
+		if (!(fmtCtx->oformat->flags & AVFMT_NOFILE)) {
+			if (avio_open(&fmtCtx->pb, filePath.toUtf8().constData(), AVIO_FLAG_WRITE) < 0) {
+				blog(LOG_WARNING, "[myobs] multi-record: avio_open failed for '%s'",
+				     filePath.toUtf8().constData());
+				CloseFfmpeg(false);
+				return false;
+			}
+		}
+		if (avformat_write_header(fmtCtx, nullptr) < 0) {
+			CloseFfmpeg(false);
+			return false;
+		}
+		pts = 0;
+		return true;
+	}
+
+	void EncodeFfmpegFrame(const float *interleaved, int nbSamples)
+	{
+		if (!codecCtx || !fmtCtx || nbSamples <= 0)
+			return;
+		AVFrame *frame = av_frame_alloc();
+		frame->nb_samples = nbSamples;
+		frame->format = codecCtx->sample_fmt;
+		frame->sample_rate = codecCtx->sample_rate;
+		av_channel_layout_copy(&frame->ch_layout, &codecCtx->ch_layout);
+		if (av_frame_get_buffer(frame, 0) < 0) {
+			av_frame_free(&frame);
+			return;
+		}
+		if (codecCtx->sample_fmt == AV_SAMPLE_FMT_S16) {
+			auto *dst = reinterpret_cast<int16_t *>(frame->data[0]);
+			for (int i = 0; i < nbSamples * (int)channels; i++) {
+				float v = std::clamp(interleaved[i], -1.0f, 1.0f);
+				dst[i] = (int16_t)(v * 32767.0f);
+			}
+		} else {
+			/* AV_SAMPLE_FMT_FLTP */
+			for (int c = 0; c < (int)channels; c++) {
+				auto *dst = reinterpret_cast<float *>(frame->data[c]);
+				for (int i = 0; i < nbSamples; i++)
+					dst[i] = interleaved[i * channels + c];
+			}
+		}
+		frame->pts = pts;
+		pts += nbSamples;
+
+		if (avcodec_send_frame(codecCtx, frame) >= 0) {
+			AVPacket *pkt = av_packet_alloc();
+			while (avcodec_receive_packet(codecCtx, pkt) >= 0) {
+				av_packet_rescale_ts(pkt, codecCtx->time_base, stream->time_base);
+				pkt->stream_index = stream->index;
+				av_interleaved_write_frame(fmtCtx, pkt);
+				av_packet_unref(pkt);
+			}
+			av_packet_free(&pkt);
+		}
+		av_frame_free(&frame);
+	}
+
+	void CloseFfmpeg(bool writeTrailer)
+	{
+		if (writeTrailer && codecCtx && fmtCtx) {
+			avcodec_send_frame(codecCtx, nullptr);
+			AVPacket *pkt = av_packet_alloc();
+			while (avcodec_receive_packet(codecCtx, pkt) >= 0) {
+				av_packet_rescale_ts(pkt, codecCtx->time_base, stream->time_base);
+				pkt->stream_index = stream->index;
+				av_interleaved_write_frame(fmtCtx, pkt);
+				av_packet_unref(pkt);
+			}
+			av_packet_free(&pkt);
+			av_write_trailer(fmtCtx);
+		}
+		if (codecCtx)
+			avcodec_free_context(&codecCtx);
+		if (fmtCtx) {
+			if (!(fmtCtx->oformat->flags & AVFMT_NOFILE) && fmtCtx->pb)
+				avio_closep(&fmtCtx->pb);
+			avformat_free_context(fmtCtx);
+			fmtCtx = nullptr;
+		}
+		stream = nullptr;
+	}
+
+	void WriterLoop()
+	{
+		os_set_thread_name("myobs-arec");
+#ifdef _WIN32
+		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+		const size_t chunkFrames = (format == "wav") ? 2048 : (codecCtx && codecCtx->frame_size > 0 ? (size_t)codecCtx->frame_size : 4096);
+		const size_t chunkSamples = chunkFrames * channels;
+		std::vector<float> buf(chunkSamples);
+
+		for (;;) {
+			size_t avail = 0;
+			{
+				std::unique_lock<std::mutex> lock(mtx);
+				cv.wait(lock, [&]() {
+					return stopping.load(std::memory_order_relaxed) || fifo.size() >= chunkSamples;
+				});
+				if (fifo.size() >= chunkSamples) {
+					for (size_t i = 0; i < chunkSamples; i++) {
+						buf[i] = fifo.front();
+						fifo.pop_front();
+					}
+					avail = chunkFrames;
+				} else if (stopping.load(std::memory_order_relaxed)) {
+					if (fifo.empty())
+						break;
+					size_t remFrames = fifo.size() / channels;
+					if (remFrames == 0)
+						break;
+					for (size_t i = 0; i < remFrames * channels; i++) {
+						buf[i] = fifo.front();
+						fifo.pop_front();
+					}
+					avail = remFrames;
+				}
+			}
+			if (avail > 0) {
+				if (format == "wav")
+					WriteWavFrames(buf.data(), avail);
+				else
+					EncodeFfmpegFrame(buf.data(), (int)avail);
+			}
+		}
+
+		if (format == "wav")
+			CloseWav();
+		else
+			CloseFfmpeg(true);
+	}
+
+	bool Start(obs_source_t *src, const QString &path, const QString &fmt, uint64_t startNs)
+	{
+		const struct audio_output_info *aoi = audio_output_get_info(obs_get_audio());
+		if (!aoi)
+			return false;
+		source = src;
+		sourceName = QString::fromUtf8(obs_source_get_name(src));
+		filePath = path;
+		format = fmt;
+		sampleRate = aoi->samples_per_sec ? aoi->samples_per_sec : 48000;
+		channels = get_audio_channels(aoi->speakers);
+		if (!channels)
+			channels = 2;
+		sessionStartNs = startNs;
+
+		bool ok = (format == "wav") ? OpenWav() : OpenFfmpeg();
+		if (!ok)
+			return false;
+
+		thread = std::thread(&AudioRec::WriterLoop, this);
+		obs_source_add_audio_capture_callback(src, OnAudioData, this);
+		callbackAttached = true;
+		blog(LOG_INFO, "[myobs] multi-record audio: '%s' -> %s (%u Hz, %u ch, %s)",
+		     sourceName.toUtf8().constData(), filePath.toUtf8().constData(), sampleRate, channels,
+		     format.toUtf8().constData());
+		return true;
+	}
+
+	void Stop()
+	{
+		if (callbackAttached && source) {
+			obs_source_remove_audio_capture_callback(source, OnAudioData, this);
+			callbackAttached = false;
+		}
+		{
+			std::lock_guard<std::mutex> lock(mtx);
+			stopping.store(true, std::memory_order_release);
+		}
+		cv.notify_all();
+		if (thread.joinable())
+			thread.join();
+		source = nullptr;
+	}
+
+	~AudioRec() { Stop(); }
+};
+
+/* ---- Video Source / Scene Recording ---- */
+
+struct VideoRec : std::enable_shared_from_this<VideoRec> {
+	QString sourceName;
+	QString filePath;
+	obs_view_t *view = nullptr;
+	video_t *video = nullptr;
+	obs_encoder_t *venc = nullptr;
+	obs_encoder_t *aenc = nullptr;
+	obs_output_t *out = nullptr;
+	std::function<void(VideoRec *)> onStopped;
+
+	void Teardown()
+	{
+		if (out) {
+			signal_handler_t *sh = obs_output_get_signal_handler(out);
+			signal_handler_disconnect(sh, "stop", OnOutputStopped, this);
+			obs_output_release(out);
+			out = nullptr;
+		}
+		obs_encoder_release(venc);
+		obs_encoder_release(aenc);
+		venc = nullptr;
+		aenc = nullptr;
+		if (view) {
+			obs_view_remove(view);
+			obs_view_set_source(view, 0, nullptr);
+			obs_view_destroy(view);
+			view = nullptr;
+			video = nullptr;
+		}
+	}
+
+	static void OnOutputStopped(void *data, calldata_t *)
+	{
+		auto *self = static_cast<VideoRec *>(data);
+		if (self->onStopped)
+			self->onStopped(self);
+	}
+
+	bool Start(obs_source_t *src, const QString &path, const QString &encId, int bitrateKbps, int audioTrack,
+		   audio_t *silentAudio)
+	{
+		struct obs_video_info ovi;
+		if (!obs_get_video_info(&ovi))
+			return false;
+
+		sourceName = QString::fromUtf8(obs_source_get_name(src));
+		filePath = path;
+
+		uint32_t cx = obs_source_get_width(src);
+		uint32_t cy = obs_source_get_height(src);
+		if (!cx || !cy) {
+			cx = ovi.base_width;
+			cy = ovi.base_height;
+		}
+		cx &= ~1u;
+		cy &= ~1u;
+		ovi.base_width = ovi.output_width = cx;
+		ovi.base_height = ovi.output_height = cy;
+
+		view = obs_view_create();
+		obs_view_set_source(view, 0, src);
+		video = obs_view_add2(view, &ovi);
+		if (!video) {
+			Teardown();
+			return false;
+		}
+
+		QString encName = QString("myobs multirec: %1").arg(sourceName);
+		const char *eid = !encId.isEmpty() && EncoderUsable(encId.toUtf8().constData())
+					  ? encId.toUtf8().constData()
+					  : DefaultEncoder();
+		std::string eidStr(eid);
+
+		OBSDataAutoRelease vs = obs_encoder_defaults(eidStr.c_str());
+		if (!vs)
+			vs = obs_data_create();
+		obs_data_set_string(vs, "rate_control", "CBR");
+		obs_data_set_int(vs, "bitrate", bitrateKbps);
+		obs_data_set_int(vs, "keyint_sec", 2);
+		if (eidStr == "obs_x264")
+			obs_data_set_string(vs, "preset", "veryfast");
+		venc = obs_video_encoder_create(eidStr.c_str(), encName.toUtf8().constData(), vs, nullptr);
+		if (!venc && eidStr != "obs_x264") {
+			OBSDataAutoRelease x264s = obs_data_create();
+			obs_data_set_string(x264s, "rate_control", "CBR");
+			obs_data_set_int(x264s, "bitrate", bitrateKbps);
+			obs_data_set_string(x264s, "preset", "veryfast");
+			eidStr = "obs_x264";
+			venc = obs_video_encoder_create("obs_x264", encName.toUtf8().constData(), x264s, nullptr);
+		}
+		if (!venc) {
+			Teardown();
+			return false;
+		}
+		obs_encoder_set_video(venc, video);
+
+		OBSDataAutoRelease as = obs_data_create();
+		obs_data_set_int(as, "bitrate", 192);
+		if (audioTrack >= 1 && audioTrack <= MAX_AUDIO_MIXES) {
+			aenc = obs_audio_encoder_create("ffmpeg_aac", encName.toUtf8().constData(), as,
+							(size_t)(audioTrack - 1), nullptr);
+			if (aenc)
+				obs_encoder_set_audio(aenc, obs_get_audio());
+		} else if (silentAudio) {
+			aenc = obs_audio_encoder_create("ffmpeg_aac", encName.toUtf8().constData(), as, 0, nullptr);
+			if (aenc)
+				obs_encoder_set_audio(aenc, silentAudio);
+		}
+
+		OBSDataAutoRelease os = obs_data_create();
+		obs_data_set_string(os, "path", filePath.toUtf8().constData());
+		out = obs_output_create("ffmpeg_muxer", encName.toUtf8().constData(), os, nullptr);
+		if (!out) {
+			Teardown();
+			return false;
+		}
+		obs_output_set_video_encoder(out, venc);
+		if (aenc)
+			obs_output_set_audio_encoder(out, aenc, 0);
+		signal_handler_connect(obs_output_get_signal_handler(out), "stop", OnOutputStopped, this);
+
+		if (!obs_output_start(out)) {
+			const char *err = obs_output_get_last_error(out);
+			blog(LOG_WARNING, "[myobs] multi-record video: '%s' failed to start: %s",
+			     sourceName.toUtf8().constData(), err ? err : "unknown error");
+			Teardown();
+			return false;
+		}
+		blog(LOG_INFO, "[myobs] multi-record video: '%s' -> %s (%ux%u, %s, %d kbps)",
+		     sourceName.toUtf8().constData(), filePath.toUtf8().constData(), cx, cy, eidStr.c_str(),
+		     bitrateKbps);
+		return true;
+	}
+
+	void RequestStop()
+	{
+		if (out && obs_output_active(out))
+			obs_output_stop(out);
+		else
+			Teardown();
+	}
+
+	~VideoRec() { Teardown(); }
+};
+
+class MultiRecordWidget;
+static QPointer<MultiRecordWidget> multiRecInstance;
+
+class MultiRecordWidget : public QWidget {
+public:
+	OBSBasic *main = nullptr;
+	QListWidget *videoList = nullptr;
+	QListWidget *audioList = nullptr;
+	QCheckBox *followMain = nullptr;
+	QCheckBox *useSubfolder = nullptr;
+	QLineEdit *folderEdit = nullptr;
+	QComboBox *videoFmt = nullptr;
+	QComboBox *videoEnc = nullptr;
+	QSpinBox *videoBitrate = nullptr;
+	QComboBox *videoAudio = nullptr;
+	QComboBox *audioFmt = nullptr;
+	QPushButton *startStopBtn = nullptr;
+	QPushButton *openFolderBtn = nullptr;
+	QLabel *statusLabel = nullptr;
+
+	obs_hotkey_pair_id hotkeys = OBS_INVALID_HOTKEY_PAIR_ID;
+	bool active = false;
+	uint64_t startTimeMs = 0;
+	QString lastSessionDir;
+	QTimer *elapsedTimer = nullptr;
+	QTimer *refreshTimer = nullptr;
+
+	audio_t *silentAudio = nullptr;
+	std::vector<std::shared_ptr<VideoRec>> videoRecs;
+	std::vector<std::shared_ptr<VideoRec>> drainingVideos;
+	std::vector<std::unique_ptr<AudioRec>> audioRecs;
+
+	MultiRecordWidget(OBSBasic *m, QWidget *parent = nullptr) : QWidget(parent), main(m)
+	{
+		auto *outer = new QVBoxLayout(this);
+		outer->setContentsMargins(0, 0, 0, 0);
+
+		auto *scroll = new QScrollArea(this);
+		scroll->setWidgetResizable(true);
+		scroll->setFrameShape(QFrame::NoFrame);
+		auto *body = new QWidget(scroll);
+		auto *lay = new QVBoxLayout(body);
+		lay->setContentsMargins(6, 6, 6, 6);
+		lay->setSpacing(6);
+
+		/* Scenes & Video Sources */
+		auto *vBox = new QGroupBox(T("Myobs.MultiRecord.Scenes"), body);
+		auto *vLay = new QVBoxLayout(vBox);
+		vLay->setContentsMargins(6, 6, 6, 6);
+		videoList = new QListWidget(vBox);
+		videoList->setMaximumHeight(130);
+		vLay->addWidget(videoList);
+		lay->addWidget(vBox);
+
+		/* Separated Audio Sources */
+		auto *aBox = new QGroupBox(T("Myobs.MultiRecord.Audio"), body);
+		auto *aLay = new QVBoxLayout(aBox);
+		aLay->setContentsMargins(6, 6, 6, 6);
+		audioList = new QListWidget(aBox);
+		audioList->setMaximumHeight(130);
+		aLay->addWidget(audioList);
+		lay->addWidget(aBox);
+
+		auto *refreshBtn = new QPushButton(T("Myobs.MultiRecord.Refresh"), body);
+		connect(refreshBtn, &QPushButton::clicked, this, [this]() { RefreshLists(); });
+		lay->addWidget(refreshBtn);
+
+		/* Options */
+		followMain = new QCheckBox(T("Myobs.MultiRecord.FollowMain"), body);
+		useSubfolder = new QCheckBox(T("Myobs.MultiRecord.Subfolder"), body);
+		useSubfolder->setChecked(true);
+		lay->addWidget(followMain);
+		lay->addWidget(useSubfolder);
+
+		auto *form = new QFormLayout();
+		form->setContentsMargins(0, 2, 0, 2);
+
+		auto *folderRow = new QHBoxLayout();
+		folderEdit = new QLineEdit(body);
+		folderEdit->setPlaceholderText(T("Myobs.MultiRecord.FolderPlaceholder"));
+		auto *browseBtn = new QPushButton(T("Myobs.MultiRecord.Browse"), body);
+		connect(browseBtn, &QPushButton::clicked, this, [this]() {
+			QString dir = QFileDialog::getExistingDirectory(this, T("Myobs.MultiRecord.Folder"),
+									folderEdit->text());
+			if (!dir.isEmpty())
+				folderEdit->setText(dir);
+		});
+		folderRow->addWidget(folderEdit, 1);
+		folderRow->addWidget(browseBtn);
+		form->addRow(T("Myobs.MultiRecord.Folder"), folderRow);
+
+		videoFmt = new QComboBox(body);
+		videoFmt->addItem("MKV", "mkv");
+		videoFmt->addItem("MP4", "mp4");
+		videoFmt->addItem("MOV", "mov");
+		form->addRow(T("Myobs.MultiRecord.VideoFormat"), videoFmt);
+
+		videoEnc = new QComboBox(body);
+		const char *eid = nullptr;
+		for (size_t i = 0; obs_enum_encoder_types(i, &eid); i++) {
+			if (obs_get_encoder_type(eid) != OBS_ENCODER_VIDEO)
+				continue;
+			if (obs_get_encoder_caps(eid) & (OBS_ENCODER_CAP_DEPRECATED | OBS_ENCODER_CAP_INTERNAL))
+				continue;
+			videoEnc->addItem(QString::fromUtf8(obs_encoder_get_display_name(eid)),
+					  QString::fromUtf8(eid));
+		}
+		int defIdx = videoEnc->findData(QString::fromUtf8(DefaultEncoder()));
+		if (defIdx >= 0)
+			videoEnc->setCurrentIndex(defIdx);
+		form->addRow(T("Myobs.MultiRecord.VideoEncoder"), videoEnc);
+
+		videoBitrate = new QSpinBox(body);
+		videoBitrate->setRange(1000, 150000);
+		videoBitrate->setSingleStep(1000);
+		videoBitrate->setValue(12000);
+		videoBitrate->setSuffix(" kbps");
+		form->addRow(T("Myobs.MultiRecord.VideoBitrate"), videoBitrate);
+
+		videoAudio = new QComboBox(body);
+		videoAudio->addItem(T("Myobs.MultiRecord.VideoAudio.Silent"), 0);
+		for (int i = 1; i <= MAX_AUDIO_MIXES; i++)
+			videoAudio->addItem(QString(T("Myobs.MultiRecord.VideoAudio.Track")).arg(i), i);
+		form->addRow(T("Myobs.MultiRecord.VideoAudio"), videoAudio);
+
+		audioFmt = new QComboBox(body);
+		audioFmt->addItem(T("Myobs.MultiRecord.AudioFormat.Wav"), "wav");
+		audioFmt->addItem(T("Myobs.MultiRecord.AudioFormat.Flac"), "flac");
+		audioFmt->addItem(T("Myobs.MultiRecord.AudioFormat.M4a"), "m4a");
+		form->addRow(T("Myobs.MultiRecord.AudioFormat"), audioFmt);
+
+		lay->addLayout(form);
+
+		/* Controls */
+		auto *btnRow = new QHBoxLayout();
+		startStopBtn = new QPushButton(T("Myobs.MultiRecord.Start"), body);
+		openFolderBtn = new QPushButton(T("Myobs.MultiRecord.OpenFolder"), body);
+		connect(startStopBtn, &QPushButton::clicked, this, [this]() {
+			if (active)
+				StopAll();
+			else
+				StartAll();
+		});
+		connect(openFolderBtn, &QPushButton::clicked, this, [this]() {
+			QString dir = !lastSessionDir.isEmpty() ? lastSessionDir : BaseFolder();
+			QDir().mkpath(dir);
+			QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+		});
+		btnRow->addWidget(startStopBtn, 1);
+		btnRow->addWidget(openFolderBtn);
+		lay->addLayout(btnRow);
+
+		statusLabel = new QLabel(T("Myobs.MultiRecord.Ready"), body);
+		statusLabel->setWordWrap(true);
+		lay->addWidget(statusLabel);
+		lay->addStretch(1);
+
+		scroll->setWidget(body);
+		outer->addWidget(scroll);
+
+		elapsedTimer = new QTimer(this);
+		elapsedTimer->setInterval(1000);
+		connect(elapsedTimer, &QTimer::timeout, this, [this]() { UpdateStatus(); });
+
+		refreshTimer = new QTimer(this);
+		refreshTimer->setSingleShot(true);
+		refreshTimer->setInterval(150);
+		connect(refreshTimer, &QTimer::timeout, this, [this]() { RefreshLists(); });
+
+		signal_handler_t *sh = obs_get_signal_handler();
+		signal_handler_connect(sh, "source_create", OnSourceSignal, this);
+		signal_handler_connect(sh, "source_destroy", OnSourceSignal, this);
+		signal_handler_connect(sh, "source_rename", OnSourceSignal, this);
+
+		obs_frontend_add_event_callback(OnFrontendEvent, this);
+		RefreshLists();
+	}
+
+	~MultiRecordWidget() override
+	{
+		signal_handler_t *sh = obs_get_signal_handler();
+		signal_handler_disconnect(sh, "source_create", OnSourceSignal, this);
+		signal_handler_disconnect(sh, "source_destroy", OnSourceSignal, this);
+		signal_handler_disconnect(sh, "source_rename", OnSourceSignal, this);
+		obs_frontend_remove_event_callback(OnFrontendEvent, this);
+		StopAll(false);
+		for (auto &v : drainingVideos) {
+			if (v->out && obs_output_active(v->out))
+				obs_output_force_stop(v->out);
+			v->Teardown();
+		}
+		drainingVideos.clear();
+		if (silentAudio) {
+			audio_output_close(silentAudio);
+			silentAudio = nullptr;
+		}
+	}
+
+	static void OnSourceSignal(void *data, calldata_t *)
+	{
+		auto *self = static_cast<MultiRecordWidget *>(data);
+		QMetaObject::invokeMethod(
+			self,
+			[self]() {
+				if (!self->active && self->refreshTimer)
+					self->refreshTimer->start();
+			},
+			Qt::QueuedConnection);
+	}
+
+	static void OnFrontendEvent(enum obs_frontend_event event, void *data)
+	{
+		auto *self = static_cast<MultiRecordWidget *>(data);
+		switch (event) {
+		case OBS_FRONTEND_EVENT_RECORDING_STARTED:
+			if (self->followMain->isChecked() && !self->active)
+				self->StartAll();
+			break;
+		case OBS_FRONTEND_EVENT_RECORDING_STOPPING:
+		case OBS_FRONTEND_EVENT_RECORDING_STOPPED:
+			if (self->followMain->isChecked() && self->active)
+				self->StopAll();
+			break;
+		case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
+		case OBS_FRONTEND_EVENT_EXIT:
+			self->StopAll(false);
+			break;
+		case OBS_FRONTEND_EVENT_FINISHED_LOADING:
+		case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
+			self->RefreshLists();
+			break;
+		default:
+			break;
+		}
+	}
+
+	QString BaseFolder() const
+	{
+		QString f = folderEdit->text().trimmed();
+		if (!f.isEmpty())
+			return QDir::fromNativeSeparators(f);
+		char *rec = obs_frontend_get_current_record_output_path();
+		QString out = rec ? QString::fromUtf8(rec) : QDir::homePath();
+		bfree(rec);
+		return QDir::fromNativeSeparators(out);
+	}
+
+	QStringList CheckedNames(QListWidget *lw) const
+	{
+		QStringList out;
+		for (int i = 0; i < lw->count(); i++) {
+			QListWidgetItem *it = lw->item(i);
+			if (it->checkState() == Qt::Checked)
+				out << it->data(Qt::UserRole).toString();
+		}
+		return out;
+	}
+
+	void ApplyChecked(QListWidget *lw, const QStringList &names)
+	{
+		for (int i = 0; i < lw->count(); i++) {
+			QListWidgetItem *it = lw->item(i);
+			QString n = it->data(Qt::UserRole).toString();
+			it->setCheckState(names.contains(n) ? Qt::Checked : Qt::Unchecked);
+		}
+	}
+
+	void RefreshLists()
+	{
+		QStringList prevV = CheckedNames(videoList);
+		QStringList prevA = CheckedNames(audioList);
+		videoList->clear();
+		audioList->clear();
+
+		struct EnumCtx {
+			QListWidget *vList;
+			QListWidget *aList;
+			QStringList prevV;
+			QStringList prevA;
+		} ctx{videoList, audioList, prevV, prevA};
+
+		obs_enum_scenes(
+			[](void *p, obs_source_t *src) {
+				auto *c = static_cast<EnumCtx *>(p);
+				QString name = QString::fromUtf8(obs_source_get_name(src));
+				auto *it = new QListWidgetItem(QString("[Scene] %1").arg(name), c->vList);
+				it->setData(Qt::UserRole, name);
+				it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+				it->setCheckState(c->prevV.contains(name) ? Qt::Checked : Qt::Unchecked);
+				return true;
+			},
+			&ctx);
+
+		obs_enum_sources(
+			[](void *p, obs_source_t *src) {
+				auto *c = static_cast<EnumCtx *>(p);
+				uint32_t flags = obs_source_get_output_flags(src);
+				QString name = QString::fromUtf8(obs_source_get_name(src));
+				if (flags & OBS_SOURCE_VIDEO) {
+					auto *it = new QListWidgetItem(name, c->vList);
+					it->setData(Qt::UserRole, name);
+					it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+					it->setCheckState(c->prevV.contains(name) ? Qt::Checked : Qt::Unchecked);
+				}
+				if (flags & OBS_SOURCE_AUDIO) {
+					auto *it = new QListWidgetItem(name, c->aList);
+					it->setData(Qt::UserRole, name);
+					it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+					it->setCheckState(c->prevA.contains(name) ? Qt::Checked : Qt::Unchecked);
+				}
+				return true;
+			},
+			&ctx);
+	}
+
+	void StartAll()
+	{
+		if (active)
+			return;
+		QStringList vNames = CheckedNames(videoList);
+		QStringList aNames = CheckedNames(audioList);
+		if (vNames.isEmpty() && aNames.isEmpty()) {
+			statusLabel->setText(T("Myobs.MultiRecord.NoneSelected"));
+			return;
+		}
+
+		QString stamp = QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm-ss");
+		QString dir = BaseFolder();
+		if (dir.endsWith('/'))
+			dir.chop(1);
+		if (useSubfolder->isChecked())
+			dir += "/Multi-Record " + stamp;
+		QDir().mkpath(dir);
+		lastSessionDir = dir;
+
+		uint64_t sessionStartNs = os_gettime_ns();
+		int vAudioTrack = videoAudio->currentData().toInt();
+		if (vAudioTrack == 0 && !vNames.isEmpty() && !silentAudio) {
+			const struct audio_output_info *aoi = audio_output_get_info(obs_get_audio());
+			struct audio_output_info sai = {};
+			sai.name = "myobs_multirec_silent";
+			sai.samples_per_sec = aoi ? aoi->samples_per_sec : 48000;
+			sai.format = AUDIO_FORMAT_FLOAT_PLANAR;
+			sai.speakers = aoi ? aoi->speakers : SPEAKERS_STEREO;
+			sai.input_callback = SilentAudioInputCb;
+			audio_output_open(&silentAudio, &sai);
+		}
+
+		QString vExt = videoFmt->currentData().toString();
+		QString encId = videoEnc->currentData().toString();
+		int kbps = videoBitrate->value();
+		for (const QString &name : vNames) {
+			OBSSourceAutoRelease src = obs_get_source_by_name(name.toUtf8().constData());
+			if (!src)
+				continue;
+			QString base = useSubfolder->isChecked() ? SanitizeName(name)
+								 : QString("%1 %2").arg(SanitizeName(name), stamp);
+			QString path = UniquePath(dir, base, vExt);
+			auto rec = std::make_shared<VideoRec>();
+			QPointer<MultiRecordWidget> selfPtr(this);
+			std::weak_ptr<VideoRec> weakRec = rec;
+			rec->onStopped = [selfPtr, weakRec](VideoRec *) {
+				if (!selfPtr)
+					return;
+				QMetaObject::invokeMethod(
+					selfPtr,
+					[selfPtr, weakRec]() {
+						if (!selfPtr)
+							return;
+						auto v = weakRec.lock();
+						if (!v)
+							return;
+						v->Teardown();
+						auto eraseFrom = [&](std::vector<std::shared_ptr<VideoRec>> &vec) {
+							vec.erase(std::remove(vec.begin(), vec.end(), v), vec.end());
+						};
+						eraseFrom(selfPtr->drainingVideos);
+						eraseFrom(selfPtr->videoRecs);
+						if (selfPtr->videoRecs.empty() && selfPtr->drainingVideos.empty() &&
+						    selfPtr->silentAudio) {
+							audio_output_close(selfPtr->silentAudio);
+							selfPtr->silentAudio = nullptr;
+						}
+					},
+					Qt::QueuedConnection);
+			};
+			if (rec->Start(src, path, encId, kbps, vAudioTrack, silentAudio))
+				videoRecs.push_back(std::move(rec));
+		}
+
+		QString aExt = audioFmt->currentData().toString();
+		for (const QString &name : aNames) {
+			OBSSourceAutoRelease src = obs_get_source_by_name(name.toUtf8().constData());
+			if (!src)
+				continue;
+			QString base = useSubfolder->isChecked() ? SanitizeName(name)
+								 : QString("%1 %2").arg(SanitizeName(name), stamp);
+			QString path = UniquePath(dir, base, aExt);
+			auto rec = std::make_unique<AudioRec>();
+			if (rec->Start(src, path, aExt, sessionStartNs))
+				audioRecs.push_back(std::move(rec));
+		}
+
+		if (videoRecs.empty() && audioRecs.empty()) {
+			if (silentAudio) {
+				audio_output_close(silentAudio);
+				silentAudio = nullptr;
+			}
+			statusLabel->setText(T("Myobs.MultiRecord.Ready"));
+			return;
+		}
+
+		active = true;
+		startTimeMs = os_gettime_ns() / 1000000ULL;
+		startStopBtn->setText(T("Myobs.MultiRecord.Stop"));
+		videoList->setEnabled(false);
+		audioList->setEnabled(false);
+		elapsedTimer->start();
+		UpdateStatus();
+	}
+
+	void StopAll(bool notifyUser = true)
+	{
+		if (!active && videoRecs.empty() && audioRecs.empty())
+			return;
+		elapsedTimer->stop();
+		size_t count = videoRecs.size() + audioRecs.size();
+		QString dir = lastSessionDir;
+
+		audioRecs.clear();
+		for (auto &v : videoRecs) {
+			if (v->out && obs_output_active(v->out)) {
+				v->RequestStop();
+				drainingVideos.push_back(std::move(v));
+			} else {
+				v->Teardown();
+			}
+		}
+		videoRecs.clear();
+		if (drainingVideos.empty() && silentAudio) {
+			audio_output_close(silentAudio);
+			silentAudio = nullptr;
+		}
+
+		active = false;
+		startStopBtn->setText(T("Myobs.MultiRecord.Start"));
+		videoList->setEnabled(true);
+		audioList->setEnabled(true);
+		statusLabel->setText(T("Myobs.MultiRecord.Ready"));
+
+		if (notifyUser && count > 0 && main)
+			Notify(main, QString(T("Myobs.MultiRecord.SavedToast")).arg(count).arg(dir));
+	}
+
+	void UpdateStatus()
+	{
+		if (!active)
+			return;
+		uint64_t secs = (os_gettime_ns() / 1000000ULL - startTimeMs) / 1000ULL;
+		QString t = secs >= 3600 ? QString("%1:%2:%3")
+						   .arg(secs / 3600)
+						   .arg((secs / 60) % 60, 2, 10, QChar('0'))
+						   .arg(secs % 60, 2, 10, QChar('0'))
+					 : QString("%1:%2").arg(secs / 60, 2, 10, QChar('0')).arg(secs % 60, 2, 10, QChar('0'));
+		statusLabel->setText(QString(T("Myobs.MultiRecord.StatusActive"))
+					     .arg(t)
+					     .arg(videoRecs.size())
+					     .arg(audioRecs.size()));
+	}
+
+	void Load(obs_data_t *d)
+	{
+		if (!d)
+			return;
+		RefreshLists();
+
+		auto loadArr = [](obs_data_t *obj, const char *key) {
+			QStringList out;
+			OBSDataArrayAutoRelease arr = obs_data_get_array(obj, key);
+			if (!arr)
+				return out;
+			size_t n = obs_data_array_count(arr);
+			for (size_t i = 0; i < n; i++) {
+				OBSDataAutoRelease item = obs_data_array_item(arr, i);
+				out << QString::fromUtf8(obs_data_get_string(item, "name"));
+			}
+			return out;
+		};
+		ApplyChecked(videoList, loadArr(d, "videos"));
+		ApplyChecked(audioList, loadArr(d, "audios"));
+
+		followMain->setChecked(obs_data_get_bool(d, "follow_main"));
+		if (obs_data_has_user_value(d, "subfolder"))
+			useSubfolder->setChecked(obs_data_get_bool(d, "subfolder"));
+		folderEdit->setText(QString::fromUtf8(obs_data_get_string(d, "folder")));
+
+		auto setCombo = [](QComboBox *cb, const QVariant &val) {
+			int idx = cb->findData(val);
+			if (idx >= 0)
+				cb->setCurrentIndex(idx);
+		};
+		if (obs_data_has_user_value(d, "vfmt"))
+			setCombo(videoFmt, QString::fromUtf8(obs_data_get_string(d, "vfmt")));
+		if (obs_data_has_user_value(d, "venc"))
+			setCombo(videoEnc, QString::fromUtf8(obs_data_get_string(d, "venc")));
+		if (obs_data_has_user_value(d, "vbitrate"))
+			videoBitrate->setValue((int)obs_data_get_int(d, "vbitrate"));
+		if (obs_data_has_user_value(d, "vaudio"))
+			setCombo(videoAudio, (int)obs_data_get_int(d, "vaudio"));
+		if (obs_data_has_user_value(d, "afmt"))
+			setCombo(audioFmt, QString::fromUtf8(obs_data_get_string(d, "afmt")));
+	}
+
+	void Save(obs_data_t *d) const
+	{
+		auto saveArr = [](obs_data_t *obj, const char *key, const QStringList &names) {
+			OBSDataArrayAutoRelease arr = obs_data_array_create();
+			for (const QString &n : names) {
+				OBSDataAutoRelease item = obs_data_create();
+				obs_data_set_string(item, "name", n.toUtf8().constData());
+				obs_data_array_push_back(arr, item);
+			}
+			obs_data_set_array(obj, key, arr);
+		};
+		saveArr(d, "videos", CheckedNames(videoList));
+		saveArr(d, "audios", CheckedNames(audioList));
+		obs_data_set_bool(d, "follow_main", followMain->isChecked());
+		obs_data_set_bool(d, "subfolder", useSubfolder->isChecked());
+		obs_data_set_string(d, "folder", folderEdit->text().toUtf8().constData());
+		obs_data_set_string(d, "vfmt", videoFmt->currentData().toString().toUtf8().constData());
+		obs_data_set_string(d, "venc", videoEnc->currentData().toString().toUtf8().constData());
+		obs_data_set_int(d, "vbitrate", videoBitrate->value());
+		obs_data_set_int(d, "vaudio", videoAudio->currentData().toInt());
+		obs_data_set_string(d, "afmt", audioFmt->currentData().toString().toUtf8().constData());
+	}
+};
+
+} // namespace
+
+QDockWidget *CreateMultiRecordDock(OBSBasic *main)
+{
+	auto *dock = new QDockWidget(main);
+	dock->setObjectName("myobsMultiRecordDock");
+	dock->setWindowTitle(T("Myobs.MultiRecord"));
+	auto *w = new MultiRecordWidget(main, dock);
+	multiRecInstance = w;
+	dock->setWidget(w);
+	dock->setMinimumWidth(250);
+	dock->setVisible(false);
+
+	w->hotkeys = obs_hotkey_pair_register_frontend(
+		"myobs_multirec.start", T("Myobs.MultiRecord.Hotkey.Start").toUtf8().constData(),
+		"myobs_multirec.stop", T("Myobs.MultiRecord.Hotkey.Stop").toUtf8().constData(),
+		[](void *, obs_hotkey_pair_id, obs_hotkey_t *, bool pressed) {
+			if (!pressed || !multiRecInstance || multiRecInstance->active)
+				return false;
+			QMetaObject::invokeMethod(multiRecInstance, []() {
+				if (multiRecInstance)
+					multiRecInstance->StartAll();
+			});
+			return true;
+		},
+		[](void *, obs_hotkey_pair_id, obs_hotkey_t *, bool pressed) {
+			if (!pressed || !multiRecInstance || !multiRecInstance->active)
+				return false;
+			QMetaObject::invokeMethod(multiRecInstance, []() {
+				if (multiRecInstance)
+					multiRecInstance->StopAll();
+			});
+			return true;
+		},
+		nullptr, nullptr);
+
+	const char *hkJson = config_get_string(main->Config(), "Hotkeys", "myobs_multirec");
+	if (hkJson) {
+		OBSDataAutoRelease d = obs_data_create_from_json(hkJson);
+		OBSDataArrayAutoRelease a1 = obs_data_get_array(d, "start");
+		OBSDataArrayAutoRelease a2 = obs_data_get_array(d, "stop");
+		obs_hotkey_pair_load(w->hotkeys, a1, a2);
+	}
+
+	AddCollectionData(
+		main, "multi_record",
+		[w](obs_data_t *d) {
+			if (w)
+				w->Load(d);
+		},
+		[w, main](obs_data_t *d) {
+			if (!w)
+				return;
+			w->Save(d);
+			obs_data_array_t *p1 = nullptr;
+			obs_data_array_t *p2 = nullptr;
+			obs_hotkey_pair_save(w->hotkeys, &p1, &p2);
+			OBSDataArrayAutoRelease a1(p1);
+			OBSDataArrayAutoRelease a2(p2);
+			OBSDataAutoRelease hk = obs_data_create();
+			obs_data_set_array(hk, "start", a1);
+			obs_data_set_array(hk, "stop", a2);
+			config_set_string(main->Config(), "Hotkeys", "myobs_multirec", obs_data_get_json(hk));
+		});
+
+	return dock;
+}
+
+void MultiRecordTest(const QString &arg)
+{
+	if (!multiRecInstance)
+		return;
+	if (arg == "select_all") {
+		multiRecInstance->RefreshLists();
+		for (int i = 0; i < multiRecInstance->videoList->count(); i++)
+			multiRecInstance->videoList->item(i)->setCheckState(Qt::Checked);
+		for (int i = 0; i < multiRecInstance->audioList->count(); i++)
+			multiRecInstance->audioList->item(i)->setCheckState(Qt::Checked);
+	} else if (arg == "start") {
+		multiRecInstance->StartAll();
+	} else if (arg == "stop") {
+		multiRecInstance->StopAll(false);
+	} else if (arg == "log") {
+		blog(LOG_INFO, "[myobs] multirec test: active=%d videos=%zu audios=%zu dir=%s",
+		     multiRecInstance->active ? 1 : 0, multiRecInstance->videoRecs.size(),
+		     multiRecInstance->audioRecs.size(), multiRecInstance->lastSessionDir.toUtf8().constData());
+	}
+}
+
+} // namespace myobs

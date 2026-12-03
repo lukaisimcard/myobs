@@ -25,6 +25,7 @@ target_sources(
     myobs/MyobsLayouts.cpp
     myobs/MyobsLowerThirds.cpp
     myobs/MyobsMasterMeter.cpp
+    myobs/MyobsMultiRecord.cpp
     myobs/MyobsQuickAccess.cpp
     myobs/MyobsQuickStart.cpp
     myobs/MyobsSceneNotes.cpp

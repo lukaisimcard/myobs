@@ -22,6 +22,7 @@ void InitBetterScreenshot(OBSBasic *main);
 QDockWidget *CreateLowerThirdsDock(OBSBasic *main);
 QDockWidget *CreateChatDock(OBSBasic *main);
 QDockWidget *CreateClipsDock(OBSBasic *main);
+QDockWidget *CreateMultiRecordDock(OBSBasic *main);
 void InitCompactStats(OBSBasic *main);
 
 /* test hooks */
@@ -33,6 +34,7 @@ void ShotTest(OBSBasic *main, const QString &arg);
 void LowerThirdsTest(const QString &arg);
 void ChatTest(const QString &arg);
 void ClipsTest(const QString &arg);
+void MultiRecordTest(const QString &arg);
 void StatsTest(const QString &arg);
 
 } // namespace myobs

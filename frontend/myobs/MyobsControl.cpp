@@ -78,6 +78,8 @@ static void ControlTest(OBSBasic *main)
 			at(0, [arg]() { ChatTest(arg); });
 		} else if (name == "clips") {
 			at(0, [arg]() { ClipsTest(arg); });
+		} else if (name == "multirec") {
+			at(0, [arg]() { MultiRecordTest(arg); });
 		} else if (name == "stats") {
 			at(0, [arg]() { StatsTest(arg); });
 		} else if (name == "tree") {
@@ -171,6 +173,7 @@ void MyobsControlInit(OBSBasic *main)
 	main->AddDockWidget(CreateLowerThirdsDock(main), Qt::RightDockWidgetArea);
 	main->AddDockWidget(CreateChatDock(main), Qt::RightDockWidgetArea);
 	main->AddDockWidget(CreateClipsDock(main), Qt::RightDockWidgetArea);
+	main->AddDockWidget(CreateMultiRecordDock(main), Qt::RightDockWidgetArea);
 	InitCompactStats(main);
 	ControlTest(main);
 }
