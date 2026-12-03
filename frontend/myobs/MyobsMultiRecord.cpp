@@ -635,6 +635,7 @@ public:
 	QCheckBox *followMain = nullptr;
 	QCheckBox *useSubfolder = nullptr;
 	QCheckBox *separateVA = nullptr;
+	QLineEdit *sessionNameEdit = nullptr;
 	QLineEdit *folderEdit = nullptr;
 	QLineEdit *videoFolderEdit = nullptr;
 	QLineEdit *audioFolderEdit = nullptr;
@@ -706,6 +707,10 @@ public:
 
 		auto *form = new QFormLayout();
 		form->setContentsMargins(0, 2, 0, 2);
+
+		sessionNameEdit = new QLineEdit(body);
+		sessionNameEdit->setPlaceholderText(T("Myobs.MultiRecord.SessionNamePlaceholder"));
+		form->addRow(T("Myobs.MultiRecord.SessionName"), sessionNameEdit);
 
 		auto addFolderRow = [&](const QString &label, const QString &placeholder, QLineEdit *&edit) {
 			auto *row = new QHBoxLayout();
@@ -966,7 +971,20 @@ public:
 		QString baseDir = BaseFolder();
 		if (baseDir.endsWith('/'))
 			baseDir.chop(1);
-		QString sessionDir = useSubfolder->isChecked() ? (baseDir + "/Multi-Record " + stamp) : baseDir;
+
+		QString rawPrefix = sessionNameEdit->text().trimmed();
+		QString prefix = rawPrefix.isEmpty() ? QString("multirecord") : SanitizeName(rawPrefix);
+		auto nextSessionName = [&](const QString &parentDir) {
+			for (int i = 1; i < 100000; i++) {
+				QString name = prefix + QString::number(i);
+				if (!QFileInfo::exists(parentDir + "/" + name))
+					return name;
+			}
+			return prefix + "_" + stamp;
+		};
+
+		QString sessionFolderName = nextSessionName(baseDir);
+		QString sessionDir = useSubfolder->isChecked() ? (baseDir + "/" + sessionFolderName) : baseDir;
 
 		auto resolveOutDir = [&](QLineEdit *customEdit, const char *subName) {
 			QString custom = customEdit->text().trimmed();
@@ -976,7 +994,7 @@ public:
 			if (custom.isEmpty() && separateVA->isChecked())
 				d += QString("/") + subName;
 			else if (!custom.isEmpty() && useSubfolder->isChecked())
-				d += "/Multi-Record " + stamp;
+				d += "/" + nextSessionName(d);
 			QDir().mkpath(d);
 			return d;
 		};
@@ -1153,6 +1171,7 @@ public:
 		if (obs_data_has_user_value(d, "separate_va"))
 			separateVA->setChecked(obs_data_get_bool(d, "separate_va"));
 		folderEdit->setText(QString::fromUtf8(obs_data_get_string(d, "folder")));
+		sessionNameEdit->setText(QString::fromUtf8(obs_data_get_string(d, "session_name")));
 		videoFolderEdit->setText(QString::fromUtf8(obs_data_get_string(d, "vfolder")));
 		audioFolderEdit->setText(QString::fromUtf8(obs_data_get_string(d, "afolder")));
 
@@ -1190,6 +1209,7 @@ public:
 		obs_data_set_bool(d, "subfolder", useSubfolder->isChecked());
 		obs_data_set_bool(d, "separate_va", separateVA->isChecked());
 		obs_data_set_string(d, "folder", folderEdit->text().toUtf8().constData());
+		obs_data_set_string(d, "session_name", sessionNameEdit->text().toUtf8().constData());
 		obs_data_set_string(d, "vfolder", videoFolderEdit->text().toUtf8().constData());
 		obs_data_set_string(d, "afolder", audioFolderEdit->text().toUtf8().constData());
 		obs_data_set_string(d, "vfmt", videoFmt->currentData().toString().toUtf8().constData());
