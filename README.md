@@ -80,6 +80,7 @@ myobs is a fork of [OBS Studio](https://github.com/obsproject/obs-studio). It ke
 
 - **myobs Aero Dark** (default): black, white and silver glass with glossy buttons and meters. Tools > Aero Glass adds the Windows 11 acrylic caption and blurred menus.
 - **myobs Black**: true black with a violet accent and flat controls.
+- **More built-in themes**: myobs Cyberpunk, myobs Synthwave, myobs Matrix, myobs Obsidian Gold, myobs Crimson and myobs Arctic Frost.
 - **Theme Editor** (Tools > Theme Editor): every theme variable in grouped tabs, quick accent, darkness, roundness, density and font controls, live preview, user themes and `.myobstheme` export and import.
 
 ### Game Mode
@@ -101,7 +102,7 @@ myobs is a fork of [OBS Studio](https://github.com/obsproject/obs-studio). It ke
 - **Upscale** filter: Lanczos with anti-ringing and sharpening, Nearest for pixel art, edge-adaptive FSR 1 style mode.
 - **Sources**: Source Clone, Freeze, Instant Replay (slow motion), Gradient, Timer / Clock, Audio Visualizer, Lower Third, Chat.
 - **Motion**: Move Source / Move Value, Scale to Sound, Mouse Zoom.
-- **Recording**: Source Record (one source to its own file), auto chapter markers on scene change, Vertical canvas with its own scenes, recording, stream and virtual camera.
+- **Recording**: **Multi-Record** dock (record multiple scenes/video sources simultaneously plus separated audio files per source such as mic, game, window, speaker, and music into `WAV`/`FLAC`/`M4A` in sequential session folders with separate `Video/` and `Audio/` subfolders), Source Record (one source to its own file), auto chapter markers on scene change, Vertical canvas with its own scenes, recording, stream and virtual camera.
 - Add Filter and Add Source menus are grouped by category, with search and Recently used.
 
 ### Health and workflow
@@ -124,10 +125,10 @@ myobs is a fork of [OBS Studio](https://github.com/obsproject/obs-studio). It ke
 | Lighting | Virtual Key Light v2 with up to 4 animated lights |
 | Effects | VFX pack, Custom Shader presets, NTSC / VHS (ntsc-rs), React to audio |
 | Sources | Source Clone, Instant Replay, Gradient, Timer / Clock, Audio Visualizer, Chat, Lower Third |
-| Output | Multistream, Vertical canvas, Source Record, Clips, auto chapter markers |
-| Docks | Health, Downstream Keyer, Scene Notes, Auto Scene Switcher, Quick Access, Scene Tree, Screenshot |
+| Output | Multistream, Vertical canvas, **Multi-Record** (multi-scene/source + separated audio), Source Record, Clips, auto chapter markers |
+| Docks | Health, Multi-Record, Downstream Keyer, Scene Notes, Auto Scene Switcher, Quick Access, Scene Tree, Screenshot |
 | Setup | Quick Start, scene templates, layout presets, command palette, Settings search |
-| Look | myobs Aero Dark and myobs Black themes, Theme Editor, `.myobstheme` sharing |
+| Look | myobs Aero Dark, Black, Cyberpunk, Synthwave, Matrix, Obsidian Gold, Crimson & Arctic Frost themes, Theme Editor, `.myobstheme` sharing |
 
 ## Improved over OBS Studio
 
