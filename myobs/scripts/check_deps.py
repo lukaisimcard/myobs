@@ -6,15 +6,45 @@ An import is found when it is next to the module, in bin/64bit, in System32, an 
 or a known delay-loaded / driver-provided DLL. Exits 1 and lists the misses, so a release with a module that
 cannot load (myobs 1.2.0: myobs-captions.dll -> whisper.dll) is caught before upload.
 """
-import glob, os, subprocess, sys
+import glob, os, shutil, subprocess, sys
 
 root = os.path.abspath(sys.argv[1])
 here = os.path.dirname(os.path.abspath(__file__))
-dumpbin = (glob.glob(os.path.join(here, "..", "..", "tools", "vs", "**", "Hostx64", "x64", "dumpbin.exe"), recursive=True)
-           or glob.glob(os.path.join(here, "..", "..", "tools", "vs", "**", "dumpbin.exe"), recursive=True))
+
+def find_dumpbin():
+    for pat in (os.path.join(here, "..", "..", "tools", "vs", "**", "Hostx64", "x64", "dumpbin.exe"),
+                os.path.join(here, "..", "..", "tools", "vs", "**", "dumpbin.exe")):
+        hits = glob.glob(pat, recursive=True)
+        if hits:
+            return hits[0]
+    w = shutil.which("dumpbin.exe")
+    if w:
+        return w
+    vctools = os.environ.get("VCToolsInstallDir")
+    if vctools:
+        cand = os.path.join(vctools, "bin", "Hostx64", "x64", "dumpbin.exe")
+        if os.path.exists(cand):
+            return cand
+    vswhere = os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                           "Microsoft Visual Studio", "Installer", "vswhere.exe")
+    if os.path.exists(vswhere):
+        inst = subprocess.run([vswhere, "-latest", "-products", "*", "-property", "installationPath"],
+                              capture_output=True, text=True).stdout.strip()
+        if inst:
+            hits = glob.glob(os.path.join(inst, "VC", "Tools", "MSVC", "*", "bin", "Hostx64", "x64", "dumpbin.exe"))
+            if hits:
+                return sorted(hits)[-1]
+    for pf in (os.environ.get("ProgramFiles", r"C:\Program Files"),
+               os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")):
+        hits = glob.glob(os.path.join(pf, "Microsoft Visual Studio", "*", "*", "VC", "Tools", "MSVC", "*", "bin", "Hostx64", "x64", "dumpbin.exe"))
+        if hits:
+            return sorted(hits)[-1]
+    return None
+
+dumpbin = find_dumpbin()
 if not dumpbin:
-    sys.exit("dumpbin.exe not found under tools/vs")
-dumpbin = dumpbin[0]
+    sys.exit("dumpbin.exe not found under tools/vs or Visual Studio")
+
 sysdirs = [os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), d) for d in ("System32", "SysWOW64")]
 bin64 = os.path.join(root, "bin", "64bit")
 # provided by GPU drivers / optional runtimes; plugins check for them at runtime
@@ -27,7 +57,7 @@ def imports(path):
     names, on = [], False
     for line in out.splitlines():
         s = line.strip()
-        if s.lower().startswith("image has the following") :
+        if s.lower().startswith("image has the following"):
             on = True
             continue
         if on:
