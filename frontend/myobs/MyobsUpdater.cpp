@@ -547,8 +547,15 @@ QString WriteScript(const QString &stageRoot, const QString &cleanup, bool relau
 	s += "$log = " + PsQuote(log) + "\n";
 	s += QString("$relaunch = %1\n").arg(relaunch ? "$true" : "$false");
 	s += "\"myobs update to " + u->rel.version + " $(Get-Date)\" | Out-File -FilePath $log -Encoding utf8\n";
-	s += "while (Get-Process -Id $waitPid -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }\n";
-	s += "Start-Sleep -Seconds 1\n";
+	s += "$deadline = (Get-Date).AddSeconds(15)\n";
+	s += "while ((Get-Process -Id $waitPid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }\n";
+	s += "if (Get-Process -Id $waitPid -ErrorAction SilentlyContinue) {\n";
+	s += "  \"force-stopping lingering pid $waitPid\" | Out-File -FilePath $log -Append -Encoding utf8\n";
+	s += "  Stop-Process -Id $waitPid -Force -ErrorAction SilentlyContinue\n";
+	s += "  Start-Sleep -Seconds 1\n";
+	s += "}\n";
+	s += "Get-Process -Name 'obs64','obs-ffmpeg-mux' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($install, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue\n";
+	s += "Start-Sleep -Milliseconds 500\n";
 	if (setup) {
 		/* installed myobs: the NSIS setup, silent; /D= must be last and unquoted per NSIS spec */
 		s += "try { $p = Start-Process -FilePath $setup -ArgumentList (\"/S /D=\" + $install) -Wait -PassThru; $rc = $p.ExitCode } "
@@ -633,7 +640,10 @@ void Ready(const QString &stageRoot, const QString &cleanup, bool setup)
 	if (restart) {
 		if (u->dlg)
 			u->dlg->close();
-		QTimer::singleShot(0, u->main, []() { u->main->close(); });
+		QTimer::singleShot(0, u->main, []() {
+			u->main->close();
+			QCoreApplication::quit();
+		});
 	} else {
 		SetStatus(Tr("Myobs.Update.WillInstall", "The update installs when you close myobs."));
 		if (u->statusBtn)
