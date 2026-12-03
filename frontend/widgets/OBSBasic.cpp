@@ -26,6 +26,10 @@
 #include "plugin-manager/PluginManager.hpp"
 
 #include <obs-module.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <thread>
+#endif
 
 #ifdef YOUTUBE_ENABLED
 #include <docks/YouTubeAppDock.hpp>
@@ -1838,6 +1842,14 @@ void OBSBasic::closeWindow()
 	blog(LOG_INFO, SHUTDOWN_SEPARATOR);
 
 	isClosing_ = true;
+
+#ifdef _WIN32
+	/* Ensure a hung plugin/output/DLL never leaves obs64.exe lingering in the background after close */
+	std::thread([]() {
+		Sleep(8000);
+		TerminateProcess(GetCurrentProcess(), 0);
+	}).detach();
+#endif
 
 	/* While closing, a resize event to OBSQTDisplay could be triggered.
 	 * The graphics thread on macOS dispatches a lambda function to be
