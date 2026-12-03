@@ -16,6 +16,7 @@ extern "C" {
 #include <libavutil/opt.h>
 }
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
@@ -37,6 +38,7 @@ extern "C" {
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QTabWidget>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -1056,17 +1058,7 @@ public:
 		signal_handler_disconnect(sh, "source_destroy", OnSourceSignal, this);
 		signal_handler_disconnect(sh, "source_rename", OnSourceSignal, this);
 		obs_frontend_remove_event_callback(OnFrontendEvent, this);
-		StopAll(false);
-		for (auto &v : drainingVideos) {
-			if (v->out && obs_output_active(v->out))
-				obs_output_force_stop(v->out);
-			v->Teardown();
-		}
-		drainingVideos.clear();
-		if (silentAudio) {
-			audio_output_close(silentAudio);
-			silentAudio = nullptr;
-		}
+		ForceStopAndDrain(2500);
 	}
 
 	static void OnSourceSignal(void *data, calldata_t *)
@@ -1096,7 +1088,7 @@ public:
 			break;
 		case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
 		case OBS_FRONTEND_EVENT_EXIT:
-			self->StopAll(false);
+			self->ForceStopAndDrain(3000);
 			break;
 		case OBS_FRONTEND_EVENT_FINISHED_LOADING:
 		case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
@@ -1580,6 +1572,28 @@ public:
 
 		if (notifyUser && count > 0 && main)
 			Notify(main, QString(T("Myobs.MultiRecord.SavedToast")).arg(count).arg(dir));
+	}
+
+	void ForceStopAndDrain(int timeoutMs = 3000)
+	{
+		StopAll(false);
+		uint64_t deadlineMs = os_gettime_ns() / 1000000ULL + (uint64_t)timeoutMs;
+		while (!drainingVideos.empty() && (os_gettime_ns() / 1000000ULL) < deadlineMs) {
+			QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+			QThread::msleep(20);
+		}
+		if (!drainingVideos.empty()) {
+			for (auto &v : drainingVideos) {
+				if (v->out && obs_output_active(v->out))
+					obs_output_force_stop(v->out);
+				v->Teardown();
+			}
+			drainingVideos.clear();
+		}
+		if (silentAudio) {
+			audio_output_close(silentAudio);
+			silentAudio = nullptr;
+		}
 	}
 
 	void UpdateStatus()
