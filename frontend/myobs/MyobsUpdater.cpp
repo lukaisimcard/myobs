@@ -550,8 +550,8 @@ QString WriteScript(const QString &stageRoot, const QString &cleanup, bool relau
 	s += "while (Get-Process -Id $waitPid -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }\n";
 	s += "Start-Sleep -Seconds 1\n";
 	if (setup) {
-		/* installed myobs: the NSIS setup, silent; it asks for admin rights itself if needed */
-		s += "try { $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru; $rc = $p.ExitCode } "
+		/* installed myobs: the NSIS setup, silent; /D= must be last and unquoted per NSIS spec */
+		s += "try { $p = Start-Process -FilePath $setup -ArgumentList (\"/S /D=\" + $install) -Wait -PassThru; $rc = $p.ExitCode } "
 		     "catch { $rc = -1; $_ | Out-File -FilePath $log -Append -Encoding utf8 }\n";
 		s += "\"setup exit $rc\" | Out-File -FilePath $log -Append -Encoding utf8\n";
 		s += "if ($rc -ne 0) {\n";
