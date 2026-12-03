@@ -634,7 +634,10 @@ public:
 	QListWidget *audioList = nullptr;
 	QCheckBox *followMain = nullptr;
 	QCheckBox *useSubfolder = nullptr;
+	QCheckBox *separateVA = nullptr;
 	QLineEdit *folderEdit = nullptr;
+	QLineEdit *videoFolderEdit = nullptr;
+	QLineEdit *audioFolderEdit = nullptr;
 	QComboBox *videoFmt = nullptr;
 	QComboBox *videoEnc = nullptr;
 	QSpinBox *videoBitrate = nullptr;
@@ -695,25 +698,34 @@ public:
 		followMain = new QCheckBox(T("Myobs.MultiRecord.FollowMain"), body);
 		useSubfolder = new QCheckBox(T("Myobs.MultiRecord.Subfolder"), body);
 		useSubfolder->setChecked(true);
+		separateVA = new QCheckBox(T("Myobs.MultiRecord.SeparateVA"), body);
+		separateVA->setChecked(true);
 		lay->addWidget(followMain);
 		lay->addWidget(useSubfolder);
+		lay->addWidget(separateVA);
 
 		auto *form = new QFormLayout();
 		form->setContentsMargins(0, 2, 0, 2);
 
-		auto *folderRow = new QHBoxLayout();
-		folderEdit = new QLineEdit(body);
-		folderEdit->setPlaceholderText(T("Myobs.MultiRecord.FolderPlaceholder"));
-		auto *browseBtn = new QPushButton(T("Myobs.MultiRecord.Browse"), body);
-		connect(browseBtn, &QPushButton::clicked, this, [this]() {
-			QString dir = QFileDialog::getExistingDirectory(this, T("Myobs.MultiRecord.Folder"),
-									folderEdit->text());
-			if (!dir.isEmpty())
-				folderEdit->setText(dir);
-		});
-		folderRow->addWidget(folderEdit, 1);
-		folderRow->addWidget(browseBtn);
-		form->addRow(T("Myobs.MultiRecord.Folder"), folderRow);
+		auto addFolderRow = [&](const QString &label, const QString &placeholder, QLineEdit *&edit) {
+			auto *row = new QHBoxLayout();
+			edit = new QLineEdit(body);
+			edit->setPlaceholderText(placeholder);
+			auto *browse = new QPushButton(T("Myobs.MultiRecord.Browse"), body);
+			connect(browse, &QPushButton::clicked, this, [this, label, edit]() {
+				QString dir = QFileDialog::getExistingDirectory(this, label, edit->text());
+				if (!dir.isEmpty())
+					edit->setText(dir);
+			});
+			row->addWidget(edit, 1);
+			row->addWidget(browse);
+			form->addRow(label, row);
+		};
+		addFolderRow(T("Myobs.MultiRecord.Folder"), T("Myobs.MultiRecord.FolderPlaceholder"), folderEdit);
+		addFolderRow(T("Myobs.MultiRecord.VideoFolder"), T("Myobs.MultiRecord.VideoFolderPlaceholder"),
+			     videoFolderEdit);
+		addFolderRow(T("Myobs.MultiRecord.AudioFolder"), T("Myobs.MultiRecord.AudioFolderPlaceholder"),
+			     audioFolderEdit);
 
 		videoFmt = new QComboBox(body);
 		videoFmt->addItem("MKV", "mkv");
@@ -951,13 +963,33 @@ public:
 		}
 
 		QString stamp = QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm-ss");
-		QString dir = BaseFolder();
-		if (dir.endsWith('/'))
-			dir.chop(1);
-		if (useSubfolder->isChecked())
-			dir += "/Multi-Record " + stamp;
-		QDir().mkpath(dir);
-		lastSessionDir = dir;
+		QString baseDir = BaseFolder();
+		if (baseDir.endsWith('/'))
+			baseDir.chop(1);
+		QString sessionDir = useSubfolder->isChecked() ? (baseDir + "/Multi-Record " + stamp) : baseDir;
+
+		auto resolveOutDir = [&](QLineEdit *customEdit, const char *subName) {
+			QString custom = customEdit->text().trimmed();
+			QString d = custom.isEmpty() ? sessionDir : QDir::fromNativeSeparators(custom);
+			if (d.endsWith('/'))
+				d.chop(1);
+			if (custom.isEmpty() && separateVA->isChecked())
+				d += QString("/") + subName;
+			else if (!custom.isEmpty() && useSubfolder->isChecked())
+				d += "/Multi-Record " + stamp;
+			QDir().mkpath(d);
+			return d;
+		};
+
+		QString vDir = vNames.isEmpty() ? QString() : resolveOutDir(videoFolderEdit, "Video");
+		QString aDir = aNames.isEmpty() ? QString() : resolveOutDir(audioFolderEdit, "Audio");
+		if (useSubfolder->isChecked() && videoFolderEdit->text().trimmed().isEmpty() &&
+		    audioFolderEdit->text().trimmed().isEmpty()) {
+			QDir().mkpath(sessionDir);
+			lastSessionDir = sessionDir;
+		} else {
+			lastSessionDir = !vDir.isEmpty() ? vDir : aDir;
+		}
 
 		uint64_t sessionStartNs = os_gettime_ns();
 		int vAudioTrack = videoAudio->currentData().toInt();
@@ -981,7 +1013,7 @@ public:
 				continue;
 			QString base = useSubfolder->isChecked() ? SanitizeName(name)
 								 : QString("%1 %2").arg(SanitizeName(name), stamp);
-			QString path = UniquePath(dir, base, vExt);
+			QString path = UniquePath(vDir, base, vExt);
 			auto rec = std::make_shared<VideoRec>();
 			QPointer<MultiRecordWidget> selfPtr(this);
 			std::weak_ptr<VideoRec> weakRec = rec;
@@ -1021,7 +1053,7 @@ public:
 				continue;
 			QString base = useSubfolder->isChecked() ? SanitizeName(name)
 								 : QString("%1 %2").arg(SanitizeName(name), stamp);
-			QString path = UniquePath(dir, base, aExt);
+			QString path = UniquePath(aDir, base, aExt);
 			auto rec = std::make_unique<AudioRec>();
 			if (rec->Start(src, path, aExt, sessionStartNs))
 				audioRecs.push_back(std::move(rec));
@@ -1118,7 +1150,11 @@ public:
 		followMain->setChecked(obs_data_get_bool(d, "follow_main"));
 		if (obs_data_has_user_value(d, "subfolder"))
 			useSubfolder->setChecked(obs_data_get_bool(d, "subfolder"));
+		if (obs_data_has_user_value(d, "separate_va"))
+			separateVA->setChecked(obs_data_get_bool(d, "separate_va"));
 		folderEdit->setText(QString::fromUtf8(obs_data_get_string(d, "folder")));
+		videoFolderEdit->setText(QString::fromUtf8(obs_data_get_string(d, "vfolder")));
+		audioFolderEdit->setText(QString::fromUtf8(obs_data_get_string(d, "afolder")));
 
 		auto setCombo = [](QComboBox *cb, const QVariant &val) {
 			int idx = cb->findData(val);
@@ -1152,7 +1188,10 @@ public:
 		saveArr(d, "audios", CheckedNames(audioList));
 		obs_data_set_bool(d, "follow_main", followMain->isChecked());
 		obs_data_set_bool(d, "subfolder", useSubfolder->isChecked());
+		obs_data_set_bool(d, "separate_va", separateVA->isChecked());
 		obs_data_set_string(d, "folder", folderEdit->text().toUtf8().constData());
+		obs_data_set_string(d, "vfolder", videoFolderEdit->text().toUtf8().constData());
+		obs_data_set_string(d, "afolder", audioFolderEdit->text().toUtf8().constData());
 		obs_data_set_string(d, "vfmt", videoFmt->currentData().toString().toUtf8().constData());
 		obs_data_set_string(d, "venc", videoEnc->currentData().toString().toUtf8().constData());
 		obs_data_set_int(d, "vbitrate", videoBitrate->value());
