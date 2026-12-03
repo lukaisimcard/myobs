@@ -112,8 +112,10 @@ static QString UniquePath(const QString &dir, const QString &base, const QString
 	return p;
 }
 
-static bool SilentAudioInputCb(void *, uint64_t, uint64_t, uint64_t *, uint32_t, struct audio_output_data *)
+static bool SilentAudioInputCb(void *, uint64_t start_ts, uint64_t, uint64_t *out_ts, uint32_t,
+			       struct audio_output_data *)
 {
+	*out_ts = start_ts;
 	return true;
 }
 
@@ -563,7 +565,7 @@ struct VideoRec : std::enable_shared_from_this<VideoRec> {
 
 	bool Start(obs_source_t *src, const QString &path, const QString &encId, const QString &rc, int cq,
 		   int bitrateKbps, const QString &presetMode, int keyintSec, uint32_t maxHeight, int audioTrack,
-		   audio_t *silentAudio)
+		   audio_t *silentAudio, obs_data_t *customEncSettings = nullptr)
 	{
 		struct obs_video_info ovi;
 		if (!obs_get_video_info(&ovi))
@@ -636,7 +638,10 @@ struct VideoRec : std::enable_shared_from_this<VideoRec> {
 		OBSDataAutoRelease vs = obs_encoder_defaults(eidStr.c_str());
 		if (!vs)
 			vs = obs_data_create();
-		applyEncSettings(vs, eidStr);
+		if (customEncSettings)
+			obs_data_apply(vs, customEncSettings);
+		else
+			applyEncSettings(vs, eidStr);
 		venc = obs_video_encoder_create(eidStr.c_str(), encName.toUtf8().constData(), vs, nullptr);
 		if (!venc && eidStr != "obs_x264") {
 			OBSDataAutoRelease x264s = obs_data_create();
@@ -714,6 +719,7 @@ public:
 	QLineEdit *folderEdit = nullptr;
 	QLineEdit *videoFolderEdit = nullptr;
 	QLineEdit *audioFolderEdit = nullptr;
+	QCheckBox *useOutputSettings = nullptr;
 	QComboBox *videoFmt = nullptr;
 	QComboBox *videoEnc = nullptr;
 	QComboBox *videoRc = nullptr;
@@ -832,6 +838,10 @@ public:
 		vForm->setContentsMargins(6, 8, 6, 6);
 		vForm->setSpacing(6);
 
+		useOutputSettings = new QCheckBox(T("Myobs.MultiRecord.UseOutputSettings"), vidTab);
+		useOutputSettings->setChecked(true);
+		vForm->addRow(QString(), useOutputSettings);
+
 		videoFmt = new QComboBox(vidTab);
 		videoFmt->addItem("MKV", "mkv");
 		videoFmt->addItem("MP4", "mp4");
@@ -903,6 +913,24 @@ public:
 		for (int i = 1; i <= MAX_AUDIO_MIXES; i++)
 			videoAudio->addItem(QString(T("Myobs.MultiRecord.VideoAudio.Track")).arg(i), i);
 		vForm->addRow(T("Myobs.MultiRecord.VideoAudio"), videoAudio);
+
+		auto updateOutSettingsVis = [this, updateRcVis]() {
+			bool custom = !useOutputSettings->isChecked();
+			videoFmt->setEnabled(custom);
+			videoEnc->setEnabled(custom);
+			videoRc->setEnabled(custom);
+			videoPreset->setEnabled(custom);
+			videoKeyint->setEnabled(custom);
+			videoScale->setEnabled(custom);
+			if (custom) {
+				updateRcVis();
+			} else {
+				videoCq->setEnabled(false);
+				videoBitrate->setEnabled(false);
+			}
+		};
+		connect(useOutputSettings, &QCheckBox::toggled, this, [updateOutSettingsVis]() { updateOutSettingsVis(); });
+		updateOutSettingsVis();
 
 		addFolderRow(vidTab, vForm, T("Myobs.MultiRecord.VideoFolder"),
 			     T("Myobs.MultiRecord.VideoFolderPlaceholder"), videoFolderEdit);
@@ -1002,6 +1030,23 @@ public:
 
 		obs_frontend_add_event_callback(OnFrontendEvent, this);
 		RefreshLists();
+
+		if (!qEnvironmentVariableIsEmpty("MYOBS_MULTIREC_SMOKE")) {
+			QTimer::singleShot(1500, this, [this]() {
+				RefreshLists();
+				if (qEnvironmentVariable("MYOBS_MULTIREC_SMOKE") == "x264") {
+					int idx = videoEnc->findData("obs_x264");
+					if (idx >= 0)
+						videoEnc->setCurrentIndex(idx);
+				}
+				if (videoList->count() > 0)
+					videoList->item(0)->setCheckState(Qt::Checked);
+				if (audioList->count() > 0)
+					audioList->item(0)->setCheckState(Qt::Checked);
+				StartAll();
+			});
+			QTimer::singleShot(5000, this, [this]() { StopAll(false); });
+		}
 	}
 
 	~MultiRecordWidget() override
@@ -1331,6 +1376,104 @@ public:
 		QString presetMode = videoPreset->currentData().toString();
 		int keyintSec = videoKeyint->value();
 		uint32_t maxH = (uint32_t)videoScale->currentData().toInt();
+		OBSDataAutoRelease customEncData = nullptr;
+
+		if (useOutputSettings->isChecked() && main && main->Config()) {
+			config_t *cfg = main->Config();
+			const char *outMode = config_get_string(cfg, "Output", "Mode");
+			bool isAdv = outMode && astrcmpi(outMode, "Advanced") == 0;
+			auto mapFmt = [](const char *f) -> QString {
+				if (!f || !*f)
+					return "mkv";
+				QString s = QString::fromUtf8(f).toLower();
+				if (s.contains("mp4"))
+					return "mp4";
+				if (s.contains("mov"))
+					return "mov";
+				return "mkv";
+			};
+
+			if (isAdv) {
+				vExt = mapFmt(config_get_string(cfg, "AdvOut", "RecFormat2"));
+				const char *recEnc = config_get_string(cfg, "AdvOut", "RecEncoder");
+				bool useStream = !recEnc || !*recEnc || strcmp(recEnc, "none") == 0;
+				if (useStream)
+					recEnc = config_get_string(cfg, "AdvOut", "Encoder");
+				if (recEnc && *recEnc)
+					encId = QString::fromUtf8(recEnc);
+				char *profPath = obs_frontend_get_current_profile_path();
+				if (profPath) {
+					QString jsonPath = QString::fromUtf8(profPath) + "/" +
+							   (useStream ? "streamEncoder.json" : "recordEncoder.json");
+					bfree(profPath);
+					OBSDataAutoRelease loaded =
+						obs_data_create_from_json_file_safe(jsonPath.toUtf8().constData(),
+										    "bak");
+					if (loaded)
+						customEncData = std::move(loaded);
+				}
+				if (config_get_bool(cfg, "AdvOut", "RecUseRescale")) {
+					const char *res = config_get_string(cfg, "AdvOut", "RecRescaleRes");
+					if (res && *res) {
+						QStringList parts = QString::fromUtf8(res).split('x');
+						if (parts.size() == 2)
+							maxH = parts[1].toUInt();
+					}
+				}
+			} else {
+				vExt = mapFmt(config_get_string(cfg, "SimpleOutput", "RecFormat2"));
+				const char *sEnc = config_get_string(cfg, "SimpleOutput", "RecEncoder");
+				const char *qual = config_get_string(cfg, "SimpleOutput", "RecQuality");
+				bool isStreamQual = qual && strcmp(qual, "Stream") == 0;
+				if (isStreamQual)
+					sEnc = config_get_string(cfg, "SimpleOutput", "StreamEncoder");
+				auto mapSimpleEnc = [](const char *e) -> QString {
+					if (!e || !*e)
+						return QString::fromUtf8(DefaultEncoder());
+					if (strcmp(e, "nvenc") == 0)
+						return EncoderUsable("obs_nvenc_h264_tex") ? "obs_nvenc_h264_tex"
+											   : "ffmpeg_nvenc";
+					if (strcmp(e, "nvenc_hevc") == 0)
+						return EncoderUsable("obs_nvenc_hevc_tex") ? "obs_nvenc_hevc_tex"
+											   : "ffmpeg_hevc_nvenc";
+					if (strcmp(e, "nvenc_av1") == 0)
+						return EncoderUsable("obs_nvenc_av1_tex") ? "obs_nvenc_av1_tex"
+											  : "ffmpeg_av1_nvenc";
+					if (strcmp(e, "amd") == 0)
+						return "h264_texture_amf";
+					if (strcmp(e, "amd_hevc") == 0)
+						return "h265_texture_amf";
+					if (strcmp(e, "amd_av1") == 0)
+						return "av1_texture_amf";
+					if (strcmp(e, "qsv") == 0)
+						return "obs_qsv11_v2";
+					if (strcmp(e, "qsv_av1") == 0)
+						return "obs_qsv11_av1";
+					return "obs_x264";
+				};
+				encId = mapSimpleEnc(sEnc);
+				bool isX264 = (encId == "obs_x264");
+				if (isStreamQual) {
+					rc = "CBR";
+					int sb = (int)config_get_int(cfg, "SimpleOutput", "VBitrate");
+					kbps = sb > 0 ? sb : 6000;
+					presetMode = "fast";
+				} else if (qual && strcmp(qual, "HQ") == 0) {
+					rc = "CQP";
+					cq = isX264 ? 16 : 15;
+					presetMode = "quality";
+				} else if (qual && strcmp(qual, "Lossless") == 0) {
+					rc = "CQP";
+					cq = 0;
+					presetMode = "quality";
+				} else {
+					/* "Small" (High Quality, Medium File Size) */
+					rc = "CQP";
+					cq = isX264 ? 23 : 21;
+					presetMode = "balanced";
+				}
+			}
+		}
 		for (const QString &name : vNames) {
 			OBSSourceAutoRelease src = obs_get_source_by_name(name.toUtf8().constData());
 			if (!src)
@@ -1367,7 +1510,7 @@ public:
 					Qt::QueuedConnection);
 			};
 			if (rec->Start(src, path, encId, rc, cq, kbps, presetMode, keyintSec, maxH, vAudioTrack,
-				       silentAudio))
+				       silentAudio, customEncData))
 				videoRecs.push_back(std::move(rec));
 		}
 
@@ -1491,6 +1634,8 @@ public:
 			if (idx >= 0)
 				cb->setCurrentIndex(idx);
 		};
+		if (obs_data_has_user_value(d, "use_out_settings"))
+			useOutputSettings->setChecked(obs_data_get_bool(d, "use_out_settings"));
 		if (obs_data_has_user_value(d, "vfmt"))
 			setCombo(videoFmt, QString::fromUtf8(obs_data_get_string(d, "vfmt")));
 		if (obs_data_has_user_value(d, "venc"))
@@ -1541,6 +1686,7 @@ public:
 		obs_data_set_string(d, "session_name", sessionNameEdit->text().toUtf8().constData());
 		obs_data_set_string(d, "vfolder", videoFolderEdit->text().toUtf8().constData());
 		obs_data_set_string(d, "afolder", audioFolderEdit->text().toUtf8().constData());
+		obs_data_set_bool(d, "use_out_settings", useOutputSettings->isChecked());
 		obs_data_set_string(d, "vfmt", videoFmt->currentData().toString().toUtf8().constData());
 		obs_data_set_string(d, "venc", videoEnc->currentData().toString().toUtf8().constData());
 		obs_data_set_string(d, "vrc", videoRc->currentData().toString().toUtf8().constData());
